@@ -29,6 +29,7 @@ const UPSTREAM_TOOL_NAMES = [
   'update_project',
   'upsert_secret_meta',
   'write_document',
+  'write_secret',
 ];
 const LOCAL_TOOL_NAMES = ['blindkey_status', 'blindkey_bind', 'blindkey_profiles'];
 
@@ -235,7 +236,7 @@ describe('MCP bridge (spec §2.4)', () => {
     expect(res.isError).toBe(true);
     const text = textOf(res);
     expect(text).toMatch(/sensitive fields need secrets:write/);
-    expect(text).toMatch(/use secret_request_link for sensitive fields/);
+    expect(text).toMatch(/sensitive fields need secrets:write: use write_secret .* otherwise secret_request_link/);
     expect(text).not.toMatch(/widen/);
   });
 

@@ -243,8 +243,10 @@ export function buildProgram(opts: ProgramOptions = {}): Command {
       refuseInAgentMode();
       emit(await runSecretGet(await client(), target, name, field, opts), opts.json === true);
     });
+  // Open to the agent too: the server allows it only for a token the user granted `secrets:write`, and the
+  // value arrives on stdin (or from a file), so it never has to pass through the agent's context.
   secret
-    .command('set', { hidden: agent })
+    .command('set')
     .argument('<target>', TARGET_HELP)
     .argument('<name>', 'secret name')
     .argument('<field>', 'field key')
@@ -252,15 +254,15 @@ export function buildProgram(opts: ProgramOptions = {}): Command {
     .option('--sensitive', 'mark the field sensitive')
     .option('--non-sensitive', 'mark the field non-sensitive')
     .option('--create', 'create the secret when it does not exist')
+    .option('--overwrite', 'replace the field when it already has a value (agent tokens need this; the old value is kept as a version)')
     .option('--json', 'raw JSON output')
     .action(
       async (
         target: string,
         name: string,
         field: string,
-        opts: { fromFile?: string; sensitive?: boolean; nonSensitive?: boolean; create?: boolean; json?: boolean },
+        opts: { fromFile?: string; sensitive?: boolean; nonSensitive?: boolean; create?: boolean; overwrite?: boolean; json?: boolean },
       ) => {
-        refuseInAgentMode();
         emit(await runSecretSet(await client(), target, name, field, opts), opts.json === true);
       },
     );
@@ -300,9 +302,9 @@ export function buildProgram(opts: ProgramOptions = {}): Command {
     .action(async (target: string, name: string, command: string[]) => {
       process.exitCode = await runSecretExec(await client(), target, name, command, { agent });
     });
-  // `secret get`/`secret set` are refused before commander parses their own arguments/options.
+  // `secret get` is refused before commander parses its own arguments/options (`secret set` is open: see above).
   secret.hook('preSubcommand', (_secret, subcommand) => {
-    if (subcommand.name() === 'get' || subcommand.name() === 'set') refuseInAgentMode();
+    if (subcommand.name() === 'get') refuseInAgentMode();
   });
 
   const token = program.command('token', { hidden: agent }).description('API tokens (requires an admin token)');

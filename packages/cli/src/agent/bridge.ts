@@ -38,8 +38,9 @@ export interface BridgeDeps {
 const CONNECT_HINT = 'not connected — run `blindkey connect`';
 const WIDEN_HINT = 'the token lacks access — run `blindkey connect` to widen';
 const NOT_ALLOWED = 'tool not allowed by the Blindkey plugin';
-/** `secrets:write` is never grantable to an agent token, so "connect to widen" would be a dead end here. */
-const SENSITIVE_HINT = 'use secret_request_link for sensitive fields — the user types the value in the admin UI';
+/** Sensitive fields need `secrets:write`, an opt-in the user grants per agent token (connect page or /tokens). */
+const SENSITIVE_HINT =
+  'sensitive fields need secrets:write: use write_secret if the user allowed secret writes for this agent (Tokens page in the admin UI), otherwise secret_request_link so the user types the value in';
 
 const LOCAL_TOOLS: Tool[] = [
   {
@@ -101,8 +102,8 @@ function isScopeError(result: CallToolResult): boolean {
   return /^(missing_scope|forbidden):/.test(text);
 }
 
-/** upsert_secret_meta touching a sensitive field — only `secrets:write` could, which an agent token
- * can never hold, so this gets the secret_request_link hint instead of the widen hint. */
+/** upsert_secret_meta touching a sensitive field — only `secrets:write` could (write_secret), so this gets the
+ * write_secret / secret_request_link hint instead of the widen hint. */
 function isSensitiveFieldError(result: CallToolResult): boolean {
   if (result.isError !== true) return false;
   const first = result.content[0];

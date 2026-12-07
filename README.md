@@ -70,7 +70,8 @@ Blindkey's job is to keep secrets out of places they shouldn't be. Here is what 
 
 These don't depend on the agent behaving:
 
-- **Agent tokens can't read values.** A token created through the browser approval page can never carry `admin`, `secrets:reveal` or `secrets:write`. The reveal endpoints, the UI and `secret get` are closed to it.
+- **Agent tokens can't read values.** A token created through the browser approval page can never carry `admin` or `secrets:reveal`. The reveal endpoints, the UI and `secret get` are closed to it.
+- **Writing values is opt-in and write-only.** You can allow an agent `secrets:write` (a separate checkbox on the approval page, or *Allow secret writes* on the Tokens page). It can then store values it already has (`write_secret`, or `blindkey secret set` reading stdin) but still never read them back. It replaces an existing field only when it passes `overwrite`, it can't delete secrets, and every replaced or removed value is kept (last 5 per field) and can be restored from the secret's page.
 - **One audited path to values.** Values reach an agent's machine only through `POST …/secrets/:name/use` (scope `secrets:use`), which `blindkey secret exec|write|env` call. Every call writes a `secret.used` audit row with the purpose and field keys, never the values.
 - **Project scope.** A token reaches only the projects you approved, **plus every global document and global secret**: globals are shared infrastructure by design, so don't store anything as global that every agent shouldn't be able to use. Revoking a token in the UI cuts the agent off on its next call.
 - **Tokens are stored hashed** (SHA-256). The plaintext is shown once at creation.
@@ -116,7 +117,7 @@ The agent-side layers are heuristics, not a sandbox:
 | Threat | Covered? |
 |---|---|
 | Secret value ends up in the model's context or transcript during normal work | **Yes.** Substitution, redaction and guard hooks. |
-| Agent token stolen from the agent's machine | **Limited.** The attacker can use the approved projects' secrets and the global ones (audited, revocable), and, within the token's scopes, change docs and secret metadata, which future agent sessions read. It gets no admin access, cannot reveal values through the API or UI, and cannot write secret values. |
+| Agent token stolen from the agent's machine | **Limited.** The attacker can use the approved projects' secrets and the global ones (audited, revocable), and, within the token's scopes, change docs and secret metadata, which future agent sessions read. It gets no admin access and cannot reveal values through the API or UI. If you allowed it secret writes, it can replace values (each old value stays restorable) but not delete secrets. |
 | Database file or backup stolen without the master key | **Yes.** Values are AES-256-GCM encrypted. |
 | Server host compromised (root, with the master key) | **No.** Whoever controls the server controls the secrets. |
 | An agent deliberately trying to exfiltrate a value it is allowed to use | **No.** Mitigated only by scope, audit and revocation. |
@@ -246,7 +247,7 @@ Two-factor authentication is mandatory: a user without it can only reach the enr
 `plugin/` is a Claude Code plugin, and this repo is its local marketplace (`.claude-plugin/marketplace.json`, marketplace and plugin both named `blindkey`). It gives Claude a stable working context for the project a repo belongs to:
 
 - **Session context** — each session in a bound repo starts with the project's summary, document index, secret names and field keys (sensitive ones marked `*`), plus the plugin's golden rules.
-- **MCP tools** — a local stdio bridge (`dist/mcp.mjs`) proxies the server's own tools (`list_projects`, `get_project`, `create_project`, `list_documents`, `read_document`, `write_document`, `search`, `list_secrets`, `update_project`, `upsert_secret_meta`, `secret_request_link`), plus the local `blindkey_status`, `blindkey_bind` and `blindkey_profiles`. None of them returns a secret value.
+- **MCP tools** — a local stdio bridge (`dist/mcp.mjs`) proxies the server's own tools (`list_projects`, `get_project`, `create_project`, `list_documents`, `read_document`, `write_document`, `search`, `list_secrets`, `update_project`, `upsert_secret_meta`, `write_secret`, `secret_request_link`), plus the local `blindkey_status`, `blindkey_bind` and `blindkey_profiles`. None of them returns a secret value.
 - **`blindkey` on the Bash PATH** — the agent-mode CLI (`bin/blindkey`, `bin/blindkey.cmd` → `dist/blindkey.mjs`): `connect`, `profile`, `bind`/`unbind`, `status`, `projects`, `docs`, `secrets list`, `search`, and `secret exec|write|env`. The user-only commands (`login`, `token …`, `secret get|set`) are refused.
 - **Skill and commands** — the `blindkey` skill (rules, tools, examples) and `/blindkey:server`, `/blindkey:connect`, `/blindkey:bind`, `/blindkey:status`.
 
@@ -325,13 +326,14 @@ Claude Code caches an installed plugin by its `version` (`plugin/.claude-plugin/
    - Connecting again later widens the token's projects or renews it. It replaces the previous agent token with the same name.
 3. **Bind.** `/blindkey:bind acme` binds this repo (its git top level) to project `acme`. The next session starts with acme's context.
    The session context also shows the globals of that project's workspace, labelled with the workspace name. A repo that isn't bound gets the list of visible workspaces instead; Claude picks one with the `workspace` argument of the MCP tools (`list_workspaces`) or the `global@<workspace>` CLI target.
-4. **Missing secrets.** When Claude needs a secret that doesn't exist, it gives you a prefilled link to the admin UI's secret form (`secret_request_link`). You type the values there, and Claude confirms with `list_secrets` and uses the secret via `blindkey secret exec`.
+4. **Missing secrets.** When Claude needs a secret that doesn't exist, it gives you a prefilled link to the admin UI's secret form (`secret_request_link`). You type the values there, and Claude confirms with `list_secrets` and uses the secret via `blindkey secret exec`. If you allowed the agent secret writes, it stores values it already has (generated keys, tokens from a command's output) itself.
+5. **Workspace-wide access.** On the approval page and the Tokens page, projects are grouped by workspace. Ticking a workspace gives the token every project in it, including projects created later.
 
 `/blindkey:status` shows the profile, server, bound project and token state at any time.
 
 ### Admin side
 
-- **Approval page.** `/connect?code=…` is reached from the link `blindkey connect` prints, and requires the admin session. It lists the requesting name, IP and user agent. Only agent scopes are offered: `projects:read`, `projects:write`, `projects:create`, `docs:read`, `docs:write`, `secrets:meta`, `secrets:meta-write`, `secrets:use`. Global docs and secrets are visible to any project-scoped token. With `projects:create` the approval may pick no project at all: projects the agent creates are added to its token. Deny refuses the request.
+- **Approval page.** `/connect?code=…` is reached from the link `blindkey connect` prints, and requires the admin session. It lists the requesting name, IP and user agent. Only agent scopes are offered: `projects:read`, `projects:write`, `projects:create`, `docs:read`, `docs:write`, `secrets:meta`, `secrets:meta-write`, `secrets:use`, plus `secrets:write` as a separate opt-in that is never pre-ticked. Projects are grouped by workspace; ticking a workspace grants all its projects, current and future. Global docs and secrets are visible to any project-scoped token. With `projects:create` the approval may pick no project at all: projects the agent creates are added to its token. Deny refuses the request.
 - **Tokens page.** An approved request shows under "Approved — waiting for the agent" until the agent's next poll mints the token (the page refreshes itself). Each token is a card; **Manage** renames it (a display name, e.g. "Acme Shop · home PC" — a reconnect of the same agent session keeps it), changes which projects it can reach (including "all projects"), or revokes it. The approval page can set that name up front. Revoked tokens are folded away at the bottom.
 - **Tokens.** `/tokens` lists agent tokens with an `agent` pill, next to user tokens. Revoke one there to cut the agent off immediately; its next call gets 401, and Claude will ask for `/blindkey:connect`.
 - **Audit.** `/audit` records `connect.started`, `connect.approved`, `connect.denied`, `connect.token_issued` and every `secret.used` (purpose, field keys, whether an agent made the call).

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGENT_SCOPES } from '@blindkey/shared';
+import { AGENT_DEFAULT_SCOPES } from '@blindkey/shared';
 import { buildVerificationUrl, runConnect } from '../src/agent/connect.js';
 import { loadProfiles, saveBindings, saveProfiles } from '../src/agent/state.js';
 import { memoryStore, type TokenStore } from '../src/agent/tokenstore.js';
@@ -77,7 +77,7 @@ async function waitForLine(out: ReturnType<typeof fakeOut>): Promise<string> {
 }
 
 describe('runConnect: happy path', () => {
-  it('starts a request with all AGENT_SCOPES, prints the code, and stores the token on approval', async () => {
+  it('starts a request with all AGENT_DEFAULT_SCOPES, prints the code, and stores the token on approval', async () => {
     saveProfiles(dataDir, { default: 'work', profiles: { work: { url: s.url } } });
     const { now, sleep } = fakeClock();
     const out = fakeOut();
@@ -116,7 +116,7 @@ describe('runConnect: happy path', () => {
     expect(typeof profiles.profiles.work!.expires_at).toBe('number');
   });
 
-  it('requests all AGENT_SCOPES regardless of what was previously known', async () => {
+  it('requests every default agent scope (never the opt-in secrets:write) regardless of what was previously known', async () => {
     saveProfiles(dataDir, { default: 'work', profiles: { work: { url: s.url } } });
     const { now, sleep } = fakeClock();
     const out = fakeOut();
@@ -126,7 +126,7 @@ describe('runConnect: happy path', () => {
     );
     const line = await waitForLine(out);
     const row = getConnectRequestByUserCode(s.db, userCodeFrom(line))!;
-    expect(row.scopes.sort()).toEqual([...AGENT_SCOPES].sort());
+    expect(row.scopes.sort()).toEqual([...AGENT_DEFAULT_SCOPES].sort());
     approveConnectRequest(s.db, row.id, {
       userId: s.userId(),
       scopes: ['projects:read'] as never,

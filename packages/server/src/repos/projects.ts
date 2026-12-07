@@ -102,6 +102,12 @@ export function listProjects(db: Db, projectIds: number[] | null): ProjectRow[] 
   return rows.map(toRow);
 }
 
+/** Ids of every project in these workspaces (the expansion of a token's workspace wildcards). */
+export function listProjectIdsInWorkspaces(db: Db, workspaceIds: number[]): number[] {
+  if (workspaceIds.length === 0) return [];
+  return (db.prepare(`SELECT id FROM projects WHERE workspace_id IN (${inList(workspaceIds)}) ORDER BY id`).all(...workspaceIds) as { id: number }[]).map((r) => r.id);
+}
+
 export function updateProject(db: Db, id: number, patch: ProjectPatch): ProjectRow {
   const sets: string[] = [];
   const values: unknown[] = [];

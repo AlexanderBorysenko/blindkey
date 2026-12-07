@@ -17,8 +17,10 @@ export type Scope = (typeof SCOPES)[number];
 
 /**
  * The scopes an agent token (Claude Code plugin, spec §1.1) may ever carry. An agent token can
- * never hold `admin`, `secrets:reveal` or `secrets:write` — enforced server-side where agent
- * tokens are minted (the device-connect flow, spec §1.3), not by this list alone.
+ * never hold `admin` or `secrets:reveal` — enforced server-side where agent tokens are minted (the
+ * device-connect flow, spec §1.3), not by this list alone. `secrets:write` lets an agent store
+ * values it already has (write-only: it still cannot read them back); it is opt-in, ticked by the
+ * human on the approval page, never requested by default (see `AGENT_DEFAULT_SCOPES`).
  */
 export const AGENT_SCOPES = [
   'projects:read',
@@ -29,7 +31,16 @@ export const AGENT_SCOPES = [
   'secrets:meta',
   'secrets:meta-write',
   'secrets:use',
+  'secrets:write',
 ] as const satisfies readonly Scope[];
+
+/** Agent scopes that are only ever granted by an explicit human choice, never pre-ticked from a request. */
+export const AGENT_OPT_IN_SCOPES = ['secrets:write'] as const satisfies readonly Scope[];
+
+/** What `blindkey connect` asks for: every agent scope except the opt-in ones. */
+export const AGENT_DEFAULT_SCOPES = AGENT_SCOPES.filter(
+  (s) => !(AGENT_OPT_IN_SCOPES as readonly string[]).includes(s),
+) as Exclude<(typeof AGENT_SCOPES)[number], (typeof AGENT_OPT_IN_SCOPES)[number]>[];
 
 export const PROJECT_STATUSES = ['active', 'paused', 'archived'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
@@ -153,6 +164,11 @@ export const secretPatchSchema = z.strictObject({
   removeFields: z.array(secretKeySchema).optional(),
   /** Field keys in display order; unknown keys are ignored, unlisted fields keep their relative order after these. */
   order: z.array(secretKeySchema).max(200).optional(),
+  /**
+   * An agent token replaces or removes a field that already exists only with `overwrite: true`; without it
+   * such a patch is a 409, so a name clash never silently replaces a stored value. Ignored for other callers.
+   */
+  overwrite: z.boolean().optional(),
 });
 export type SecretPatch = z.infer<typeof secretPatchSchema>;
 
@@ -177,6 +193,8 @@ export const tokenInputSchema = z.strictObject({
   name: z.string().min(1).max(100),
   scopes: z.array(scopeSchema).min(1),
   projects: z.array(slugSchema).nullable().default(null),
+  /** Workspace wildcards: every project of these workspaces, including ones created later. Ignored when `projects` is null. */
+  workspaces: z.array(slugSchema).default([]),
   // Omitted → the server applies its default lifetime; an explicit null means "never expires".
   expires_at: z.number().int().positive().nullable().optional(),
 });

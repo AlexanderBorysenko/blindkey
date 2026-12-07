@@ -69,6 +69,7 @@ describe('mcp', () => {
       'update_project',
       'upsert_secret_meta',
       'write_document',
+      'write_secret',
     ]);
     expect(names.join(' ')).not.toMatch(/reveal|get_secret|field/);
   });

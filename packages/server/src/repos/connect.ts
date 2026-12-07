@@ -15,6 +15,7 @@ export interface ConnectRequestRow {
   status: ConnectStatus;
   approved_scopes: Scope[] | null;
   approved_project_ids: number[] | null;
+  approved_workspace_ids: number[];
   approved_expires_days: number | null;
   approved_label: string | null;
   approved_by_user_id: number | null;
@@ -35,6 +36,7 @@ interface RawRow {
   status: string;
   approved_scopes: string | null;
   approved_project_ids: string | null;
+  approved_workspace_ids: string | null;
   approved_expires_days: number | null;
   approved_label: string | null;
   approved_by_user_id: number | null;
@@ -45,7 +47,7 @@ interface RawRow {
 }
 
 const COLS =
-  'id, device_hash, user_code, name, scopes, projects, expires_days, status, approved_scopes, approved_project_ids, approved_expires_days, approved_label, approved_by_user_id, ip, user_agent, created_at, expires_at';
+  'id, device_hash, user_code, name, scopes, projects, expires_days, status, approved_scopes, approved_project_ids, approved_workspace_ids, approved_expires_days, approved_label, approved_by_user_id, ip, user_agent, created_at, expires_at';
 
 function toRow(r: RawRow): ConnectRequestRow {
   return {
@@ -55,6 +57,7 @@ function toRow(r: RawRow): ConnectRequestRow {
     projects: parseJsonArray<string>(r.projects),
     approved_scopes: r.approved_scopes === null ? null : parseJsonArray<Scope>(r.approved_scopes),
     approved_project_ids: r.approved_project_ids === null ? null : parseJsonArray<number>(r.approved_project_ids),
+    approved_workspace_ids: r.approved_workspace_ids === null ? [] : parseJsonArray<number>(r.approved_workspace_ids),
   };
 }
 
@@ -112,6 +115,8 @@ export interface ApproveConnectRequestInput {
   userId: number;
   scopes: Scope[];
   projectIds: number[];
+  /** Workspace wildcards: all projects of these workspaces, current and future. */
+  workspaceIds?: number[];
   expiresDays: number;
   label?: string | null;
 }
@@ -121,10 +126,14 @@ export function approveConnectRequest(db: Db, id: number, approved: ApproveConne
   return (
     db
       .prepare(
-        `UPDATE connect_requests SET status = 'approved', approved_scopes = ?, approved_project_ids = ?, approved_expires_days = ?, approved_label = ?, approved_by_user_id = ?
+        `UPDATE connect_requests SET status = 'approved', approved_scopes = ?, approved_project_ids = ?, approved_workspace_ids = ?, approved_expires_days = ?, approved_label = ?, approved_by_user_id = ?
          WHERE id = ? AND status = 'pending'`,
       )
-      .run(JSON.stringify(approved.scopes), JSON.stringify(approved.projectIds), approved.expiresDays, approved.label ?? null, approved.userId, id).changes > 0
+      .run(
+        JSON.stringify(approved.scopes),
+        JSON.stringify(approved.projectIds),
+        approved.workspaceIds?.length ? JSON.stringify(approved.workspaceIds) : null,
+        approved.expiresDays, approved.label ?? null, approved.userId, id).changes > 0
   );
 }
 

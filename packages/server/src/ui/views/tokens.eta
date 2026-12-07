@@ -32,7 +32,7 @@
   <ul>
     <% it.pending.forEach(function (p) { %>
     <li><strong><%= p.name %></strong> — <% p.scopes.forEach(function (s) { %><span class="chip"><%= s %></span> <% }) %>
-      <% if (p.projects.length === 0) { %><span class="muted">no projects yet</span><% } else { %><% p.projects.forEach(function (slug) { %><span class="tag"><%= slug %></span> <% }) %><% } %></li>
+      <% if (p.projects.length === 0 && p.workspaces.length === 0) { %><span class="muted">no projects yet</span><% } else { %><% p.workspaces.forEach(function (w) { %><span class="tag"><%= w %>/*</span> <% }) %><% p.projects.forEach(function (slug) { %><span class="tag"><%= slug %></span> <% }) %><% } %></li>
     <% }) %>
   </ul>
 </div>
@@ -71,7 +71,7 @@
       </div>
       <div class="token-sub"><% if (t.label) { %><span><%= t.name %></span><% } %><span class="mono"><%= t.prefix %>…</span></div>
       <dl class="token-facts">
-        <div><dt>Projects</dt><dd><% if (t.projects === null) { %><span class="muted">all projects</span><% } else if (t.projects.length === 0) { %><span class="muted">none yet</span><% } else { %><% t.projects.forEach(function (p) { %><span class="tag"><%= p %></span> <% }) %><% } %></dd></div>
+        <div><dt>Projects</dt><dd><% if (t.projects === null) { %><span class="muted">all projects</span><% } else if (t.projects.length === 0 && t.workspaces.length === 0) { %><span class="muted">none yet</span><% } else { %><% t.workspaces.forEach(function (w) { %><span class="tag" title="every project of this workspace, also future ones"><%= w %>/*</span> <% }) %><% t.projects.forEach(function (p) { %><span class="tag"><%= p %></span> <% }) %><% } %></dd></div>
         <div><dt>Access</dt><dd class="token-access"><% access(t.scopes).forEach(function (g) { %><span><b><%= g[0] %></b> <%= g[1] %></span><% }) %></dd></div>
       </dl>
       <div class="token-times">
@@ -97,15 +97,18 @@
 
       <form method="post" action="/tokens/<%= t.id %>/projects" class="form-grid">
         <input type="hidden" name="csrf" value="<%= it.csrf %>" />
-        <fieldset class="chip-grid">
-          <legend>Projects</legend>
-          <label class="chip"><input type="checkbox" name="all"<%~ t.projects === null ? ' checked' : '' %> /> all projects</label>
-          <% it.projects.forEach(function (p) { %>
-          <label class="chip"><input type="checkbox" name="projects" value="<%= p.slug %>"<%~ t.projects !== null && t.projects.includes(p.slug) ? ' checked' : '' %> /> <%= p.slug %></label>
-          <% }) %>
-        </fieldset>
+        <%~ include('partials/project-picker', { workspaces: it.pickerWorkspaces, projects: it.pickerProjects, selected: { all: t.projects === null, projects: t.projects || [], workspaces: t.workspaces }, allowAll: true }) %>
         <div class="actions"><button class="btn primary" type="submit">Save projects</button></div>
       </form>
+
+      <% if (t.kind === 'agent') { var canWrite = t.scopes.includes('secrets:write'); %>
+      <form method="post" action="/tokens/<%= t.id %>/secret-write" class="form-grid">
+        <input type="hidden" name="csrf" value="<%= it.csrf %>" />
+        <input type="hidden" name="enabled" value="<%= canWrite ? '' : 'on' %>" />
+        <p class="note"><strong>Secret values:</strong> <%= canWrite ? 'this agent can write them (create and replace; never read back or delete).' : 'this agent cannot write them; it sends you a link instead.' %></p>
+        <div class="actions"><button class="btn<%= canWrite ? '' : ' primary' %>" type="submit"><%= canWrite ? 'Stop secret writes' : 'Allow secret writes' %></button></div>
+      </form>
+      <% } %>
 
       <form method="post" action="/tokens/<%= t.id %>/revoke" class="danger-zone">
         <input type="hidden" name="csrf" value="<%= it.csrf %>" />
@@ -142,12 +145,7 @@
       <label class="chip"><input type="checkbox" name="scopes" value="<%= s %>" /> <%= s %></label>
       <% }) %>
     </fieldset>
-    <label>Projects (comma separated slugs; empty = all)
-      <input name="projects" list="project-slugs" />
-    </label>
-    <datalist id="project-slugs">
-      <% it.projects.forEach(function (p) { %><option value="<%= p.slug %>"></option><% }) %>
-    </datalist>
+    <%~ include('partials/project-picker', { workspaces: it.pickerWorkspaces, projects: it.pickerProjects, selected: { all: true }, allowAll: true }) %>
     <label>Expires in (days) <input name="days" type="number" min="1" value="90" /></label>
     <label class="check"><input type="checkbox" name="never" /> Never expires</label>
     <div class="actions">

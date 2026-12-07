@@ -25,7 +25,7 @@ blindkey is a self-hosted server that holds, per project, **documents** (Markdow
 
 1. Never ask the user to paste a secret or token into chat; never print, echo, log, cat or base64 a secret.
 2. Use values only via `blindkey secret exec <target> "<name>" -- <cmd>` (env `BLINDKEY_<KEY>`), or `blindkey secret write|env --out <file>` for tools that need files; never read those files back.
-3. Missing secret → call `secret_request_link` and give the user the link; wait; verify with `list_secrets`.
+3. A value you already have or generate (a key, password or token from command output) → store it yourself with `write_secret`, or pipe it so you never see it: `<cmd> | blindkey secret set <target> "<name>" <field> --create` (add `--overwrite` / `overwrite: true` to replace an existing field; the old value is kept as a version the user can restore). This needs `secrets:write`, which the user allows per agent (connect page or Tokens page). Only the user knows the value, or no `secrets:write` → call `secret_request_link`, give the user the link, wait, verify with `list_secrets`.
 4. Keep project docs current with `write_document` (architecture, runbooks, decisions — the project "memory"); shared infrastructure memory (servers, conventions) lives in global docs — read/write them with `project` omitted (add `workspace: "<slug>"` when you can see several workspaces — `list_workspaces`); update project summary/tags with `update_project`; non-secret connection facts go into non-sensitive fields via `upsert_secret_meta` (`host`, `port`, `url`, `username`, `database`, `public_key` by default; any other non-credential key with `sensitive: false`). A new project you need → `create_project` (needs `projects:create`); it joins your token immediately.
 5. 401/expired → run `blindkey connect` (the user approves in the browser); 403 on a project → `blindkey connect` to widen.
 6. Never use curl against the Blindkey server; use MCP tools / the CLI.
@@ -45,6 +45,7 @@ Server (proxied with the agent token; `project` omitted = the globals of a works
 - `create_project(slug, name, workspace?, status?, tags?, summary?)` — needs `projects:create` and ownership of the workspace (`workspace` only needed if you own several); the project is added to this token's projects at once (same session).
 - `update_project(slug, name?, status?, tags?, summary?)`.
 - `upsert_secret_meta(project?, workspace?, name, description?, tags?, fields?: [{key, value, sensitive?: false}])` — non-sensitive fields only: `host`, `port`, `url`, `username`, `database`, `public_key` by default, or any key passed with `sensitive: false` unless it looks like a credential (`pass`, `secret`, `token`, `key`, `salt`, `auth`, `private`, …) — that, and every sensitive field, is refused; use `secret_request_link` for it.
+- `write_secret(project?, workspace?, name, description?, tags?, fields: [{key, value, sensitive?}], overwrite?)` — stores values you already have; needs `secrets:write` (opt-in per agent). Creates the secret or adds fields; an existing field is replaced only with `overwrite: true` (the previous value is kept as a version). Write-only: nothing reads values back. Agents cannot delete secrets.
 - `secret_request_link(project?, workspace?, name, description?, tags?, keys: [{key, sensitive}])` — a prefilled admin-UI link for the user. `sensitive: false` only takes effect for the non-sensitive keys above; any other key stays sensitive.
 
 There is deliberately no tool that returns a secret value.
@@ -83,12 +84,12 @@ blindkey secret exec acme "DB" -- pwsh -NoProfile -Command '$env:PGPASSWORD = $e
 blindkey secret env acme "DB" --out .env
 ```
 
-Never: `echo`/`printf`/`Write-Output` a `BLINDKEY_*` variable, run `env`/`printenv`/`set`/`Get-ChildItem env:` inside `secret exec`, `cat`/`type`/`Get-Content` a file written by `secret write|env`, or run `blindkey login`, `blindkey token …`, `blindkey secret get|set` (the user-only commands; they are refused).
+Never: `echo`/`printf`/`Write-Output` a `BLINDKEY_*` variable, run `env`/`printenv`/`set`/`Get-ChildItem env:` inside `secret exec`, `cat`/`type`/`Get-Content` a file written by `secret write|env`, or run `blindkey login`, `blindkey token …`, `blindkey secret get` (the user-only commands; they are refused). `blindkey secret set` is open: the server allows it when the token has `secrets:write`.
 
 ## Secret-request flow (a value you need doesn't exist yet)
 
 1. `list_secrets(project)` — confirm it's really missing (check the workspace's globals too).
-2. Store what isn't secret yourself: `upsert_secret_meta(project, "Postgres", description, fields: [{key: "host", value: "db.internal"}, {key: "port", value: "5432"}, {key: "username", value: "app"}, {key: "schema", value: "public", sensitive: false}])`. A credential-looking key (e.g. `password`, `api_token`) or a sensitive one is refused with "sensitive fields need secrets:write" — that is expected, not a scope problem; don't `blindkey connect` to widen, request it instead (step 3).
+2. Store what isn't secret yourself: `upsert_secret_meta(project, "Postgres", description, fields: [{key: "host", value: "db.internal"}, {key: "port", value: "5432"}, {key: "username", value: "app"}, {key: "schema", value: "public", sensitive: false}])`. A credential-looking key (e.g. `password`, `api_token`) or a sensitive one is refused there with "sensitive fields need secrets:write": if you have the value and the user allowed secret writes, use `write_secret` (or `blindkey secret set` from a pipe); otherwise request it (step 3).
 3. `secret_request_link(project, "Postgres", description, keys: [{key: "password", sensitive: true}])` → give the user the link and say what to type there. Don't ask for the value in chat. (Keys other than the non-sensitive ones always come out sensitive; the user can untick one in the form if it isn't secret.)
 4. Wait for the user to say it's done, then `list_secrets(project)` to verify the field exists, then use it with `blindkey secret exec`.
 

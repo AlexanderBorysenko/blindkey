@@ -3,7 +3,8 @@ import type { Principal } from '../../auth/principal.js';
 import type { AppContext } from '../../http/context.js';
 import { labelActors } from '../actors.js';
 import { NON_SENSITIVE_KEYS, defaultSensitive, secretInputSchema, secretKeySchema } from '@blindkey/shared';
-import { deleteSecretFor, findVisibleSecretFor, getSecretFor, listSecretsFor, recentSecretAccessFor, revealFieldFor, updateSecretFor } from '../../services/secrets.js';
+import { deleteSecretFor, findVisibleSecretFor, getSecretFor, listFieldVersionsFor, listSecretsFor, recentSecretAccessFor, restoreFieldVersionFor, revealFieldFor, updateSecretFor } from '../../services/secrets.js';
+import { MAX_FIELD_VERSIONS } from '../../repos/secrets.js';
 import { ConflictError, PermissionError } from '../../errors.js';
 import { accessFor, hasPerm } from '../../auth/access.js';
 import { hasScope } from '../../auth/principal.js';
@@ -189,7 +190,19 @@ export function secretPage(ctx: AppContext, req: FastifyRequest, principal: Prin
     ...secretCaps(ctx, principal, scope.projectSlug, secret.name),
     moveTargets: scope.projectSlug === null ? globalMoveTargets(ctx, principal) : [],
     moveError,
+    versions: previousValues(ctx, principal, scope.projectSlug, secret.name),
+    maxVersions: MAX_FIELD_VERSIONS,
   });
+}
+
+/** Previous field values for the page; empty for a user who may not restore them (no `protected.write`). */
+function previousValues(ctx: AppContext, principal: Principal, projectSlug: string | null, name: string) {
+  try {
+    return listFieldVersionsFor(ctx, principal, projectSlug, name);
+  } catch (err) {
+    if (err instanceof PermissionError) return [];
+    throw err;
+  }
 }
 
 export function registerSecretRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -391,6 +404,15 @@ export function registerSecretRoutes(app: FastifyInstance, ctx: AppContext): voi
       const scope = scopeOf(req.params);
       deleteSecretFor(ctx, adminActor(req), scope.projectSlug, req.params.name);
       return reply.redirect(scope.projectSlug ? `${scope.prefix}?tab=secrets&done=deleted` : `/global/secrets?done=deleted${wsParam(req, true)}`, 302);
+    });
+
+    app.post<SecretParams>(`${base}/:name/restore`, async (req, reply) => {
+      assertCsrf(ctx, req);
+      requireAdmin(req);
+      const scope = scopeOf(req.params);
+      const version = Number.parseInt(str(body(req), 'version'), 10);
+      restoreFieldVersionFor(ctx, adminActor(req), scope.projectSlug, req.params.name, Number.isFinite(version) ? version : 0);
+      return reply.redirect(`${scope.prefix}/secrets/${encodeURIComponent(req.params.name)}?done=saved${wsParam(req, scope.projectSlug === null)}`, 302);
     });
 
     app.post<SecretParams>(`${base}/:name/reveal`, async (req, reply) => {

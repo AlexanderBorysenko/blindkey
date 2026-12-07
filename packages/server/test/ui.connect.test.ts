@@ -104,7 +104,7 @@ describe('ui connect: the approve page', () => {
     expect(main(res.body)).toContain('invalid, expired, or already used');
   });
 
-  it('only offers AGENT_SCOPES checkboxes (never admin/secrets:reveal/secrets:write), and pre-checks the requested ones', async () => {
+  it('only offers AGENT_SCOPES checkboxes (never admin/secrets:reveal), pre-checks the requested ones, never pre-checks secrets:write', async () => {
     const t = await makeTestApp();
     createAdmin(t.db, 'alex', await hashPassword('pw'));
     t.enroll('alex');
@@ -112,13 +112,16 @@ describe('ui connect: the approve page', () => {
     t.project('beta');
     const session = sessionFor(t.db, 'alex');
 
-    const { user_code: userCode } = await startConnect(t, { name: 'claude', scopes: ['projects:read', 'docs:read'], projects: ['alpha', 'ghost'] });
+    const { user_code: userCode } = await startConnect(t, { name: 'claude', scopes: ['projects:read', 'docs:read', 'secrets:write'], projects: ['alpha', 'ghost'] });
     const res = await t.app.inject({ method: 'GET', url: `/connect?code=${userCode}`, cookies: { blindkey_session: session } });
     const body = main(res.body);
 
-    for (const scope of ['admin', 'secrets:reveal', 'secrets:write']) {
+    for (const scope of ['admin', 'secrets:reveal']) {
       expect(body).not.toContain(`value="${scope}"`);
     }
+    // Offered as an explicit opt-in, unticked even though the agent asked for it.
+    expect(body).toContain('value="secrets:write"');
+    expect(body).not.toContain('value="secrets:write" checked');
     expect(body).toContain('value="projects:read" checked');
     expect(body).toContain('value="docs:read" checked');
     expect(body).toContain('value="alpha" checked');

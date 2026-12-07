@@ -9,6 +9,7 @@ export interface SecretSetOptions {
   sensitive?: boolean;
   nonSensitive?: boolean;
   create?: boolean;
+  overwrite?: boolean;
 }
 
 export async function runSecretsList(client: BlindkeyClient, target: string): Promise<CommandResult> {
@@ -91,7 +92,7 @@ export async function runSecretSet(
 
   try {
     const secret = await client.json<PublicSecret>('PATCH', await scopedFor(client, target, 'secrets', `/${seg(name)}`), {
-      body: { fields: [fieldInput] },
+      body: { fields: [fieldInput], ...(opts.overwrite === true ? { overwrite: true } : {}) },
     });
     return { json: secret, text: `updated ${target}/${secret.name} field "${field}"` };
   } catch (err) {

@@ -11,6 +11,8 @@ export interface TokenRow {
   prefix: string;
   scopes: Scope[];
   project_ids: number[] | null;
+  /** Workspace wildcards: every project of these workspaces, also ones created later. Only meaningful when `project_ids` is a list. */
+  workspace_ids: number[];
   expires_at: number | null;
   last_used_at: number | null;
   revoked_at: number | null;
@@ -22,14 +24,15 @@ export interface TokenRow {
   label: string | null;
 }
 
-interface RawToken extends Omit<TokenRow, 'scopes' | 'project_ids' | 'kind'> {
+interface RawToken extends Omit<TokenRow, 'scopes' | 'project_ids' | 'workspace_ids' | 'kind'> {
   scopes: string;
   project_ids: string | null;
+  workspace_ids: string | null;
   token_hash: string;
   kind: string;
 }
 
-const COLS = 'id, name, prefix, token_hash, scopes, project_ids, expires_at, last_used_at, revoked_at, created_at, kind, label, user_id';
+const COLS = 'id, name, prefix, token_hash, scopes, project_ids, workspace_ids, expires_at, last_used_at, revoked_at, created_at, kind, label, user_id';
 
 function toRow(r: RawToken): TokenRow {
   const { token_hash: _hash, ...rest } = r;
@@ -37,23 +40,25 @@ function toRow(r: RawToken): TokenRow {
     ...rest,
     scopes: parseJsonArray<Scope>(r.scopes),
     project_ids: r.project_ids === null ? null : parseJsonArray<number>(r.project_ids),
+    workspace_ids: r.workspace_ids === null ? [] : parseJsonArray<number>(r.workspace_ids),
     kind: r.kind as TokenKind,
   };
 }
 
 export function createToken(
   db: Db,
-  input: { userId: number; name: string; scopes: Scope[]; projectIds: number[] | null; expiresAt: number | null; kind?: TokenKind; label?: string | null },
+  input: { userId: number; name: string; scopes: Scope[]; projectIds: number[] | null; workspaceIds?: number[]; expiresAt: number | null; kind?: TokenKind; label?: string | null },
 ): { token: string; row: TokenRow } {
   const t = generateToken();
   const info = db
-    .prepare(`INSERT INTO api_tokens (name, prefix, token_hash, scopes, project_ids, expires_at, created_at, kind, label, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .prepare(`INSERT INTO api_tokens (name, prefix, token_hash, scopes, project_ids, workspace_ids, expires_at, created_at, kind, label, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       input.name,
       t.prefix,
       t.hash,
       JSON.stringify(input.scopes),
       input.projectIds === null ? null : JSON.stringify(input.projectIds),
+      input.projectIds === null || !input.workspaceIds?.length ? null : JSON.stringify(input.workspaceIds),
       input.expiresAt,
       now(),
       input.kind ?? 'user',
@@ -136,13 +141,25 @@ export function addProjectToToken(db: Db, id: number, projectId: number): void {
   db.prepare(`UPDATE api_tokens SET project_ids = ? WHERE id = ?`).run(JSON.stringify([...ids, projectId]), id);
 }
 
-/** Replaces a token's project list; `null` = all projects. Returns false when the token does not exist or is revoked. */
-export function setTokenProjects(db: Db, id: number, projectIds: number[] | null): boolean {
+/**
+ * Replaces a token's reach: `null` = all projects; otherwise the listed projects plus every project of the
+ * listed workspaces (wildcards). Returns false when the token does not exist or is revoked.
+ */
+export function setTokenProjects(db: Db, id: number, projectIds: number[] | null, workspaceIds: number[] = []): boolean {
   return (
     db
-      .prepare(`UPDATE api_tokens SET project_ids = ? WHERE id = ? AND revoked_at IS NULL`)
-      .run(projectIds === null ? null : JSON.stringify(projectIds), id).changes > 0
+      .prepare(`UPDATE api_tokens SET project_ids = ?, workspace_ids = ? WHERE id = ? AND revoked_at IS NULL`)
+      .run(
+        projectIds === null ? null : JSON.stringify(projectIds),
+        projectIds === null || workspaceIds.length === 0 ? null : JSON.stringify(workspaceIds),
+        id,
+      ).changes > 0
   );
+}
+
+/** Replaces a token's scopes. Returns false when the token does not exist or is revoked. */
+export function setTokenScopes(db: Db, id: number, scopes: Scope[]): boolean {
+  return db.prepare(`UPDATE api_tokens SET scopes = ? WHERE id = ? AND revoked_at IS NULL`).run(JSON.stringify(scopes), id).changes > 0;
 }
 
 /** Sets (or clears, with null) a token's display label. Returns false when the token does not exist. */

@@ -268,6 +268,34 @@ UPDATE connect_requests SET approved_by_user_id = (SELECT id FROM admin ORDER BY
 ALTER TABLE admin ADD COLUMN twofactor_by_admin INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    id: 9,
+    sql: `
+-- Workspace wildcards on tokens: every project of these workspaces, current and future (NULL = none).
+ALTER TABLE api_tokens ADD COLUMN workspace_ids TEXT;
+ALTER TABLE connect_requests ADD COLUMN approved_workspace_ids TEXT;
+
+-- Workspace ids are rowids that may be handed out again: a deleted workspace leaves no wildcard behind.
+CREATE TRIGGER workspaces_token_scrub_ad AFTER DELETE ON workspaces BEGIN
+  UPDATE api_tokens SET workspace_ids = (SELECT json_group_array(value) FROM json_each(api_tokens.workspace_ids) WHERE value != old.id)
+    WHERE workspace_ids IS NOT NULL;
+  UPDATE connect_requests SET approved_workspace_ids = (SELECT json_group_array(value) FROM json_each(connect_requests.approved_workspace_ids) WHERE value != old.id)
+    WHERE approved_workspace_ids IS NOT NULL;
+END;
+
+-- Previous values of secret fields, kept on every overwrite or removal so a bad write can be undone.
+-- value_enc is the stored ciphertext as is (same secret, same key, so the secret's DEK still opens it).
+CREATE TABLE secret_field_versions (
+  id INTEGER PRIMARY KEY,
+  secret_id INTEGER NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  value_enc BLOB NOT NULL,
+  is_sensitive INTEGER NOT NULL,
+  replaced_at INTEGER NOT NULL
+);
+CREATE INDEX secret_field_versions_field ON secret_field_versions(secret_id, key, id);
+`,
+  },
 ];
 
 export function runMigrations(db: Database.Database): number {

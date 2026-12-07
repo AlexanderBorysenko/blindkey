@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { z } from 'zod';
-import { AGENT_SCOPES, agentScopesSchema, type ConnectStartInput, type Scope } from '@blindkey/shared';
+import { AGENT_OPT_IN_SCOPES, AGENT_SCOPES, agentScopesSchema, type ConnectStartInput, type Scope } from '@blindkey/shared';
 import type { AppContext } from '../http/context.js';
 import type { Actor, Principal } from '../auth/principal.js';
 import { accessFor } from '../auth/access.js';
@@ -8,7 +8,8 @@ import { AppError, NotFoundError, ValidationError } from '../errors.js';
 import { assertNotImpersonating, auditAs } from './common.js';
 import { writeAudit } from '../repos/audit.js';
 import { isUniqueViolation } from '../repos/util.js';
-import { getProjectBySlug, listProjects, type ProjectRow } from '../repos/projects.js';
+import { getProjectBySlug, listProjectIdsInWorkspaces, listProjects, type ProjectRow } from '../repos/projects.js';
+import type { WorkspaceRow } from '../repos/workspaces.js';
 import { createToken, revokeAgentTokensByName, DAY_MS, latestAgentLabel } from '../repos/tokens.js';
 import { parseTokenLabel } from './admin.js';
 import { assertTwoFactorEnabled } from './twofactor.js';
@@ -141,6 +142,7 @@ function issueAgentToken(ctx: AppContext, requestId: number, ip: string, userAge
       name: claimed.name,
       scopes: claimed.approved_scopes ?? [],
       projectIds: claimed.approved_project_ids ?? [],
+      workspaceIds: claimed.approved_workspace_ids,
       expiresAt,
       kind: 'agent',
       label,
@@ -155,7 +157,9 @@ function issueAgentToken(ctx: AppContext, requestId: number, ip: string, userAge
       user_agent: userAgent,
       meta: { name: tokenRow.name },
     });
-    const slugs = listProjects(ctx.db, tokenRow.project_ids ?? []).map((p) => p.slug);
+    // Wildcards expanded as of now (the token keeps following its workspaces as projects come and go).
+    const ids = [...new Set([...(tokenRow.project_ids ?? []), ...listProjectIdsInWorkspaces(ctx.db, tokenRow.workspace_ids)])];
+    const slugs = listProjects(ctx.db, ids).map((p) => p.slug);
     return {
       token,
       id: tokenRow.id,
@@ -200,7 +204,7 @@ function mustPendingConnectRequest(ctx: AppContext, code: string): ConnectReques
 
 export type ConnectView =
   | { state: 'error'; message: string }
-  | { state: 'form'; row: ConnectRequestRow; allScopes: readonly Scope[]; allProjects: ProjectRow[] };
+  | { state: 'form'; row: ConnectRequestRow; allScopes: readonly Scope[]; optInScopes: readonly Scope[]; allProjects: ProjectRow[]; workspaces: WorkspaceRow[] };
 
 /** Backs `GET /connect?code=` (spec §1.3): unknown/expired/already-decided codes render as an error state. The project choices are the approver's visible projects. */
 export function viewConnectRequest(ctx: AppContext, principal: Principal, code: string): ConnectView {
@@ -208,7 +212,8 @@ export function viewConnectRequest(ctx: AppContext, principal: Principal, code: 
   if (!row || row.status !== 'pending' || row.expires_at <= Date.now()) {
     return { state: 'error', message: 'This code is invalid, expired, or already used.' };
   }
-  return { state: 'form', row, allScopes: AGENT_SCOPES, allProjects: accessFor(ctx.db, principal).visibleProjects() };
+  const access = accessFor(ctx.db, principal);
+  return { state: 'form', row, allScopes: AGENT_SCOPES, optInScopes: AGENT_OPT_IN_SCOPES, allProjects: access.visibleProjects(), workspaces: access.visibleWorkspaces() };
 }
 
 /**
@@ -217,7 +222,7 @@ export function viewConnectRequest(ctx: AppContext, principal: Principal, code: 
  * (editable by the approver — prefilled with the request's own `expires_days`, but the approver
  * may shorten or lengthen it before granting). Scopes are validated against `AGENT_SCOPES` here
  * regardless of what was originally requested (Review: a tampered form cannot add
- * `admin`/`secrets:reveal`/`secrets:write` — those are not valid members of `agentScopesSchema`
+ * `admin`/`secrets:reveal` — those are not valid members of `agentScopesSchema`
  * and fail parsing outright, so the request is rejected, not silently filtered). Submitted scopes
  * and projects are de-duplicated (a repeated checkbox value, tampered or not, is stored once).
  */
@@ -229,6 +234,7 @@ export function approveConnect(
   projectSlugInputs: string[],
   expiresDaysInput: string,
   labelInput = '',
+  workspaceSlugInputs: string[] = [],
 ): void {
   assertNotImpersonating(actor.principal);
   assertTwoFactorEnabled(ctx, actor.principal.userId);
@@ -250,19 +256,30 @@ export function approveConnect(
       matchedSlugs.push(slug);
     }
   }
+  // Workspace wildcards: only workspaces the approver can see; the token then follows every project in them.
+  const visibleWorkspaces = new Map(access.visibleWorkspaces().map((w) => [w.slug, w.id]));
+  const workspaceIds: number[] = [];
+  const matchedWorkspaces: string[] = [];
+  for (const slug of new Set(workspaceSlugInputs)) {
+    const id = visibleWorkspaces.get(slug);
+    if (id !== undefined) {
+      workspaceIds.push(id);
+      matchedWorkspaces.push(slug);
+    }
+  }
   // A token that may create projects can start with none: whatever it creates is added to it.
-  if (projectIds.length === 0 && !scopes.includes('projects:create')) {
+  if (projectIds.length === 0 && workspaceIds.length === 0 && !scopes.includes('projects:create')) {
     throw new ValidationError([{ path: ['projects'], message: 'pick at least one project, or grant projects:create' }]);
   }
   const parsedExpiresDays = expiresDaysSchema.safeParse(expiresDaysInput);
   if (!parsedExpiresDays.success) throw new ValidationError(parsedExpiresDays.error.issues);
-  const ok = approveConnectRequest(ctx.db, row.id, { userId: actor.principal.userId, scopes, projectIds, expiresDays: parsedExpiresDays.data, label });
+  const ok = approveConnectRequest(ctx.db, row.id, { userId: actor.principal.userId, scopes, projectIds, workspaceIds, expiresDays: parsedExpiresDays.data, label });
   if (!ok) throw new NotFoundError('connect request not found or already decided');
   auditAs(ctx, actor, {
     action: 'connect.approved',
     target_type: 'connect_request',
     target_id: row.id,
-    meta: { name: row.name, label, scopes, projects: matchedSlugs, expires_days: parsedExpiresDays.data },
+    meta: { name: row.name, label, scopes, projects: matchedSlugs, workspaces: matchedWorkspaces, expires_days: parsedExpiresDays.data },
   });
 }
 

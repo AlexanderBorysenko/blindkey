@@ -3,11 +3,12 @@ import type { AppContext } from '../http/context.js';
 import { assertScope, type Actor, type Principal } from '../auth/principal.js';
 import { accessFor, type Access } from '../auth/access.js';
 import { NotFoundError, ValidationError } from '../errors.js';
-import { createToken, getTokenById, listTokensForUser, revokeToken, setTokenLabel, setTokenProjects, DAY_MS, type TokenKind, type TokenRow } from '../repos/tokens.js';
+import { createToken, getTokenById, listTokensForUser, revokeToken, setTokenLabel, setTokenProjects, setTokenScopes, DAY_MS, type TokenKind, type TokenRow } from '../repos/tokens.js';
 import { listApprovedConnectRequests } from '../repos/connect.js';
 import { getProjectBySlug, listProjects } from '../repos/projects.js';
 import { listAudit, writeAudit, type AuditQuery, type AuditRow } from '../repos/audit.js';
 import { getAdminByUsername } from '../repos/admin.js';
+import { getWorkspaceById, getWorkspaceBySlug } from '../repos/workspaces.js';
 import { verifyLoginPassword } from '../crypto/passwords.js';
 import { assertNotImpersonating, auditAs } from './common.js';
 import { mustChangePassword } from './password.js';
@@ -19,6 +20,8 @@ export interface PublicToken {
   prefix: string;
   scopes: TokenRow['scopes'];
   projects: string[] | null;
+  /** Workspace wildcards (slugs): every project of these workspaces, also future ones. Empty for an all-projects token. */
+  workspaces: string[];
   expires_at: number | null;
   last_used_at: number | null;
   revoked_at: number | null;
@@ -28,8 +31,19 @@ export interface PublicToken {
 }
 
 function publicToken(ctx: AppContext, t: TokenRow): PublicToken {
-  const { project_ids, ...rest } = t;
-  return { ...rest, projects: project_ids === null ? null : listProjects(ctx.db, project_ids).map((p) => p.slug) };
+  const { project_ids, workspace_ids, ...rest } = t;
+  return {
+    ...rest,
+    projects: project_ids === null ? null : listProjects(ctx.db, project_ids).map((p) => p.slug),
+    workspaces: workspaceSlugs(ctx, workspace_ids),
+  };
+}
+
+function workspaceSlugs(ctx: AppContext, ids: number[]): string[] {
+  return ids.flatMap((id) => {
+    const w = getWorkspaceById(ctx.db, id);
+    return w ? [w.slug] : [];
+  });
 }
 
 /** Tokens are personal: everybody lists, creates, renames and revokes only their own. */
@@ -65,19 +79,40 @@ function tokenProjectIds(ctx: AppContext, access: Access, projects: string[] | n
   return ids;
 }
 
+/**
+ * Workspace slugs -> ids for a token's wildcards. Only workspaces the user can see qualify (the wildcard is still
+ * intersected with the user's own rights at use time). A project-restricted caller can hand on only the wildcards
+ * it holds itself: anything else would reach projects created later that it never could.
+ */
+function tokenWorkspaceIds(ctx: AppContext, access: Access, workspaces: string[]): number[] {
+  const visible = new Set(access.visibleWorkspaces().map((w) => w.id));
+  const own = access.principal.projectIds === null ? null : new Set(access.principal.workspaceIds ?? []);
+  const ids: number[] = [];
+  for (const slug of new Set(workspaces)) {
+    const w = getWorkspaceBySlug(ctx.db, slug);
+    if (!w || !visible.has(w.id) || (own !== null && !own.has(w.id))) {
+      throw new ValidationError([{ path: ['workspaces'], message: `unknown workspace "${slug}"` }]);
+    }
+    ids.push(w.id);
+  }
+  return ids;
+}
+
 export const DEFAULT_TOKEN_DAYS = 90;
 
 export function createTokenFor(ctx: AppContext, actor: Actor, input: TokenInput): PublicToken & { token: string } {
   assertScope(actor.principal, 'admin');
   assertNotImpersonating(actor.principal);
   assertTwoFactorEnabled(ctx, actor.principal.userId);
-  const projectIds = tokenProjectIds(ctx, accessFor(ctx.db, actor.principal), input.projects);
+  const access = accessFor(ctx.db, actor.principal);
+  const projectIds = tokenProjectIds(ctx, access, input.projects);
+  const workspaceIds = projectIds === null ? [] : tokenWorkspaceIds(ctx, access, input.workspaces ?? []);
   const nowTs = Date.now();
   const expiresAt = input.expires_at === undefined ? nowTs + DEFAULT_TOKEN_DAYS * DAY_MS : input.expires_at;
   if (expiresAt !== null && expiresAt <= nowTs) {
     throw new ValidationError([{ path: ['expires_at'], message: 'must be in the future' }]);
   }
-  const { token, row } = createToken(ctx.db, { userId: actor.principal.userId, name: input.name, scopes: input.scopes, projectIds, expiresAt });
+  const { token, row } = createToken(ctx.db, { userId: actor.principal.userId, name: input.name, scopes: input.scopes, projectIds, workspaceIds, expiresAt });
   auditAs(ctx, actor, { action: 'token.create', target_type: 'token', target_id: row.id, meta: { name: row.name, scopes: row.scopes } });
   return { ...publicToken(ctx, row), token };
 }
@@ -87,6 +122,7 @@ export interface PendingAgentToken {
   name: string;
   scopes: string[];
   projects: string[];
+  workspaces: string[];
   expires_at: number;
 }
 
@@ -96,6 +132,7 @@ export function listPendingAgentTokensFor(ctx: AppContext, principal: Principal)
     name: r.name,
     scopes: r.approved_scopes ?? [],
     projects: listProjects(ctx.db, r.approved_project_ids ?? []).map((p) => p.slug),
+    workspaces: workspaceSlugs(ctx, r.approved_workspace_ids),
     expires_at: r.expires_at,
   }));
 }
@@ -118,14 +155,32 @@ export function renameTokenFor(ctx: AppContext, actor: Actor, id: number, rawLab
   auditAs(ctx, actor, { action: 'token.rename', target_type: 'token', target_id: id, meta: { label } });
 }
 
-/** Replaces which projects an active token can reach; `null` = all projects. */
-export function updateTokenProjectsFor(ctx: AppContext, actor: Actor, id: number, projects: string[] | null): void {
+/** Replaces which projects an active token can reach: `null` = all projects; else the projects plus workspace wildcards. */
+export function updateTokenProjectsFor(ctx: AppContext, actor: Actor, id: number, projects: string[] | null, workspaces: string[] = []): void {
   assertScope(actor.principal, 'admin');
   assertNotImpersonating(actor.principal);
   const tokenId = ownTokenId(ctx, actor.principal, id);
-  const projectIds = tokenProjectIds(ctx, accessFor(ctx.db, actor.principal), projects);
-  if (!setTokenProjects(ctx.db, tokenId, projectIds)) throw new NotFoundError('token not found or revoked');
-  auditAs(ctx, actor, { action: 'token.update_projects', target_type: 'token', target_id: id, meta: { projects } });
+  const access = accessFor(ctx.db, actor.principal);
+  const projectIds = tokenProjectIds(ctx, access, projects);
+  const workspaceIds = projectIds === null ? [] : tokenWorkspaceIds(ctx, access, workspaces);
+  if (!setTokenProjects(ctx.db, tokenId, projectIds, workspaceIds)) throw new NotFoundError('token not found or revoked');
+  auditAs(ctx, actor, { action: 'token.update_projects', target_type: 'token', target_id: id, meta: { projects, workspaces: projectIds === null ? [] : workspaces } });
+}
+
+/**
+ * Turns `secrets:write` on or off for one of the caller's agent tokens: the opt-in that lets an agent store secret
+ * values (write-only; `secrets:reveal` stays out of reach). Other tokens are refused: their scopes are fixed at creation.
+ */
+export function setAgentSecretWriteFor(ctx: AppContext, actor: Actor, id: number, enabled: boolean): void {
+  assertScope(actor.principal, 'admin');
+  assertNotImpersonating(actor.principal);
+  assertTwoFactorEnabled(ctx, actor.principal.userId);
+  const token = getTokenById(ctx.db, ownTokenId(ctx, actor.principal, id))!;
+  if (token.kind !== 'agent') throw new ValidationError([{ path: ['token'], message: 'only agent tokens can toggle secret writes' }]);
+  const without = token.scopes.filter((s) => s !== 'secrets:write');
+  const scopes = enabled ? [...without, 'secrets:write' as const] : without;
+  if (!setTokenScopes(ctx.db, token.id, scopes)) throw new NotFoundError('token not found or revoked');
+  auditAs(ctx, actor, { action: 'token.update_scopes', target_type: 'token', target_id: id, meta: { scopes } });
 }
 
 export function revokeTokenFor(ctx: AppContext, actor: Actor, id: number): void {

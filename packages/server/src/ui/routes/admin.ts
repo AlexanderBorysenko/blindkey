@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { SCOPES, tokenInputSchema } from '@blindkey/shared';
 import type { AppContext } from '../../http/context.js';
-import { createTokenFor, listAuditFor, listPendingAgentTokensFor, listTokensFor, renameTokenFor, revokeTokenFor, updateTokenProjectsFor } from '../../services/admin.js';
+import { createTokenFor, listAuditFor, listPendingAgentTokensFor, listTokensFor, renameTokenFor, revokeTokenFor, setAgentSecretWriteFor, updateTokenProjectsFor } from '../../services/admin.js';
+import { accessFor } from '../../auth/access.js';
 import { AppError } from '../../errors.js';
 import { listProjectsFor } from '../../services/projects.js';
 import { adminActor, requireAdmin } from '../session.js';
@@ -20,6 +21,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       pending: listPendingAgentTokensFor(ctx, principal),
       scopes: SCOPES,
       projects: listProjectsFor(ctx, principal),
+      // The project picker: every project the user can see, grouped under its workspace.
+      pickerProjects: accessFor(ctx.db, principal).visibleProjects(),
+      pickerWorkspaces: accessFor(ctx.db, principal).visibleWorkspaces(),
       created: null,
       error: null,
       listError: null,
@@ -34,7 +38,16 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     requireAdmin(req);
     const b = body(req);
     const days = str(b, 'days').trim();
-    const projects = parseTags(b.projects);
+    const projectsField = b.projects;
+    const workspaces = list(b, 'workspaces');
+    // Older clients post a comma-separated `projects` text; nothing picked at all means every project, as before.
+    const projects = typeof projectsField === 'string' && projectsField.includes(',') ? parseTags(projectsField) : list(b, 'projects').map((p) => p.trim()).filter(Boolean);
+    const nothingPicked = projects.length === 0 && workspaces.length === 0;
+    // The picker form: unticking everything is a mistake, never "all projects". Older clients: nothing named = all.
+    if (bool(b, 'picker') && !bool(b, 'all') && nothingPicked) {
+      return reply.status(400).type('text/html').send(tokensPage(req, { error: 'pick at least one project or workspace, or "All projects"' }));
+    }
+    const all = bool(b, 'all') || nothingPicked;
     const scopes = list(b, 'scopes');
     if (scopes.length === 0) {
       return reply.status(400).type('text/html').send(tokensPage(req, { error: 'at least one scope is required' }));
@@ -61,7 +74,8 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     const parsed = tokenInputSchema.safeParse({
       name: str(b, 'name'),
       scopes,
-      projects: projects.length ? projects : null,
+      projects: all ? null : projects,
+      workspaces: all ? [] : workspaces,
       ...(expiresAt === undefined ? {} : { expires_at: expiresAt }),
     });
     if (!parsed.success) {
@@ -86,7 +100,21 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     const b = body(req);
     const projects = bool(b, 'all') ? null : list(b, 'projects');
     try {
-      updateTokenProjectsFor(ctx, adminActor(req), Number.parseInt(req.params.id, 10), projects);
+      updateTokenProjectsFor(ctx, adminActor(req), Number.parseInt(req.params.id, 10), projects, list(b, 'workspaces'));
+    } catch (err) {
+      if (err instanceof AppError && err.status < 500) {
+        return reply.status(err.status).type('text/html').send(tokensPage(req, { listError: errorText(err) }));
+      }
+      throw err;
+    }
+    return reply.redirect('/tokens?done=saved', 302);
+  });
+
+  app.post<{ Params: { id: string } }>('/tokens/:id/secret-write', async (req, reply) => {
+    assertCsrf(ctx, req);
+    requireAdmin(req);
+    try {
+      setAgentSecretWriteFor(ctx, adminActor(req), Number.parseInt(req.params.id, 10), bool(body(req), 'enabled'));
     } catch (err) {
       if (err instanceof AppError && err.status < 500) {
         return reply.status(err.status).type('text/html').send(tokensPage(req, { listError: errorText(err) }));

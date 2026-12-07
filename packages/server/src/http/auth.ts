@@ -3,6 +3,7 @@ import { AppError, UnauthorizedError } from '../errors.js';
 import type { Principal } from '../auth/principal.js';
 import { lookupTokenByValue, touchToken } from '../repos/tokens.js';
 import { getUserById } from '../repos/admin.js';
+import { listProjectIdsInWorkspaces } from '../repos/projects.js';
 import { writeAudit } from '../repos/audit.js';
 import { parseTokenPrefix } from '../crypto/tokens.js';
 import { isTotpEnabled } from '../services/twofactor.js';
@@ -128,7 +129,8 @@ export function registerAuth(app: FastifyInstance, ctx: AppContext): void {
       isSuper: owner.is_super,
       impersonatorId: null,
       scopes: row.scopes,
-      projectIds: row.project_ids,
+      projectIds: row.project_ids === null ? null : [...new Set([...row.project_ids, ...listProjectIdsInWorkspaces(ctx.db, row.workspace_ids)])],
+      workspaceIds: row.project_ids === null ? [] : row.workspace_ids,
       agent: row.kind === 'agent',
     };
   });

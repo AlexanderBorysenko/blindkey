@@ -331,6 +331,75 @@ export const UPSTREAM_TOOL_DESCRIPTORS: Tool[] = [
     }
   },
   {
+    "name": "write_secret",
+    "description": "Store secret values you already have (given to you, generated, or taken from command output): creates the secret (project omitted for a workspace global) or adds fields to an existing one. Requires secrets:write (opt-in by the user when connecting; without it use secret_request_link). Write-only: values are never returned. A field that already exists is replaced only with overwrite:true; the previous value is kept as a version the user can restore. Fields default to sensitive (except host, port, url, username, database, public_key). Agents cannot delete secrets.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "project": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"
+        },
+        "workspace": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "tags": {
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          }
+        },
+        "fields": {
+          "minItems": 1,
+          "maxItems": 200,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000000
+              },
+              "sensitive": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ]
+          }
+        },
+        "overwrite": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "fields"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+  },
+  {
     "name": "secret_request_link",
     "description": "Build a prefilled admin-UI link for creating or updating a secret's values: give this link to the user; they type the values; then call list_secrets to confirm. Points at the new-secret form for a name that does not exist yet, or at that existing secret's edit page otherwise (existing fields are left alone; only keys not already on the secret get an empty row to fill in). sensitive:false is honoured only for keys that are non-sensitive by default (host, port, url, username, database, public_key); any other key stays sensitive. Works with any secrets scope. Never returns or asks for a value.",
     "inputSchema": {

@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { AGENT_SCOPES, type Scope } from '@blindkey/shared';
+import { AGENT_DEFAULT_SCOPES, type Scope } from '@blindkey/shared';
 import { CliError, EXIT_AUTH, EXIT_REFUSED } from '../errors.js';
 import { normalizeUrl } from '../config.js';
 import type { CommandResult } from '../output.js';
@@ -178,7 +178,7 @@ export async function runConnect(opts: ConnectOptions, deps: ConnectDeps): Promi
   const startRes = await fetchImpl(`${url}/api/v1/connect/start`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name, scopes: AGENT_SCOPES, projects }),
+    body: JSON.stringify({ name, scopes: AGENT_DEFAULT_SCOPES, projects }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!startRes.ok) {

@@ -77,9 +77,9 @@ describe('device flow: start (spec §1.3)', () => {
     expect(res.statusCode).toBe(201);
   });
 
-  it('rejects a scope outside AGENT_SCOPES (admin, secrets:reveal, secrets:write) with 400', async () => {
+  it('rejects a scope outside AGENT_SCOPES (admin, secrets:reveal) with 400', async () => {
     const t = await makeTestApp();
-    for (const scope of ['admin', 'secrets:reveal', 'secrets:write']) {
+    for (const scope of ['admin', 'secrets:reveal']) {
       const res = await start(t, { name: 'x', scopes: [scope] });
       expect(res.statusCode, scope).toBe(400);
     }
@@ -230,12 +230,22 @@ describe('device flow: approve then poll issues a token (spec §1.3)', () => {
     expect(getConnectRequestByUserCode(t.db, userCode)!.status).toBe('pending');
   });
 
-  it('a tampered form cannot add secrets:write', async () => {
+  it('a tampered form cannot add secrets:reveal or admin', async () => {
+    const t = await makeTestApp();
+    const { session, csrf, userCode } = await setupApprovedPoll(t);
+    for (const scope of ['secrets:reveal', 'admin']) {
+      const res = await approve(t, session, csrf, userCode, ['projects:read', scope], ['alpha']);
+      expect(res.statusCode, scope).toBe(400);
+    }
+    expect(getConnectRequestByUserCode(t.db, userCode)!.status).toBe('pending');
+  });
+
+  it('the approver may opt in to secrets:write', async () => {
     const t = await makeTestApp();
     const { session, csrf, userCode } = await setupApprovedPoll(t);
     const res = await approve(t, session, csrf, userCode, ['projects:read', 'secrets:write'], ['alpha']);
-    expect(res.statusCode).toBe(400);
-    expect(getConnectRequestByUserCode(t.db, userCode)!.status).toBe('pending');
+    expect(res.statusCode).toBe(302);
+    expect(getConnectRequestByUserCode(t.db, userCode)!.approved_scopes).toContain('secrets:write');
   });
 
   it('approving an already-expired pending request errors and issues no token', async () => {

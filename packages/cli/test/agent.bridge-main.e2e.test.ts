@@ -105,6 +105,7 @@ describe('MCP bridge executable entry (packages/cli/src/agent/bridge-main.ts), r
         'update_project',
         'upsert_secret_meta',
         'write_document',
+        'write_secret',
       ].sort(),
     );
     expect(stderr).toBe('');

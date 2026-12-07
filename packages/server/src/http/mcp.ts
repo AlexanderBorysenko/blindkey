@@ -28,7 +28,13 @@ secret's non-sensitive fields (needs secrets:meta-write); a field may be declare
 looks like a credential — anything sensitive is refused. To get a sensitive value
 in front of the user, call secret_request_link for a prefilled admin-UI link (it points at the new-secret form for a
 name that doesn't exist yet, or the existing secret's edit page otherwise), hand it to them, then call list_secrets
-to confirm once they've submitted it.`;
+to confirm once they've submitted it.
+write_secret stores values you already have (one you were given, generated, or read from a command's output) when your
+token holds secrets:write (the user opts in on the connect page). It is write-only: you still never read values back.
+A field that already exists is replaced only with overwrite:true (the old value is kept as a restorable version).
+For a value you should not see (generated, or piped from another command), prefer the CLI, which reads it from stdin:
+  <command producing the value> | blindkey secret set <project|global> "<name>" <field> --create [--overwrite]
+Without secrets:write, or when only the user knows the value, use secret_request_link.`;
 
 /** Any scope that touches secrets at all — the minimum bar for `secret_request_link` (spec §1.5: "any secrets scope"). */
 const SECRETS_SCOPES: Scope[] = ['secrets:meta', 'secrets:meta-write', 'secrets:reveal', 'secrets:use', 'secrets:write'];
@@ -203,6 +209,50 @@ export function buildMcpServer(ctx: AppContext, actor: Actor, origin: string): M
           ...(description !== undefined ? { description } : {}),
           ...(tags !== undefined ? { tags } : {}),
           ...(fieldInputs.length ? { fields: fieldInputs } : {}),
+        });
+        return updateSecretFor(ctx, actor, project ?? null, name, patch, workspace);
+      }),
+  );
+
+  server.registerTool(
+    'write_secret',
+    {
+      description:
+        'Store secret values you already have (given to you, generated, or taken from command output): creates the ' +
+        'secret (project omitted for a workspace global) or adds fields to an existing one. Requires secrets:write (opt-in ' +
+        'by the user when connecting; without it use secret_request_link). Write-only: values are never returned. A field ' +
+        'that already exists is replaced only with overwrite:true; the previous value is kept as a version the user can ' +
+        'restore. Fields default to sensitive (except host, port, url, username, database, public_key). Agents cannot ' +
+        'delete secrets.',
+      inputSchema: {
+        project: slugSchema.optional(),
+        workspace: slugSchema.optional(),
+        name: secretNameSchema,
+        description: z.string().max(5000).optional(),
+        tags: tagsSchema.optional(),
+        fields: z
+          .array(z.object({ key: secretKeySchema, value: z.string().min(1).max(1_000_000), sensitive: z.boolean().optional() }))
+          .min(1)
+          .max(200),
+        overwrite: z.boolean().optional(),
+      },
+    },
+    async ({ project, workspace, name, description, tags, fields, overwrite }) =>
+      run(() => {
+        if (!hasScope(p, 'secrets:write')) {
+          throw new AppError(403, 'missing_scope', 'write_secret needs secrets:write: ask the user to allow secret writes for this agent, or use secret_request_link');
+        }
+        const existing = findVisibleSecretFor(ctx, p, project ?? null, name, workspace);
+        const fieldInputs = fields.map((f) => ({ key: f.key, value: f.value, ...(f.sensitive === undefined ? {} : { sensitive: f.sensitive }) }));
+        if (!existing) {
+          const input = parseBody(secretInputSchema, { name, description: description ?? '', tags: tags ?? [], fields: fieldInputs });
+          return createSecretFor(ctx, actor, project ?? null, input, workspace);
+        }
+        const patch = parseBody(secretPatchSchema, {
+          ...(description !== undefined ? { description } : {}),
+          ...(tags !== undefined ? { tags } : {}),
+          fields: fieldInputs,
+          ...(overwrite === true ? { overwrite: true } : {}),
         });
         return updateSecretFor(ctx, actor, project ?? null, name, patch, workspace);
       }),

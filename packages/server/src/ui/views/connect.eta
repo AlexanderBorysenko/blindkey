@@ -23,10 +23,16 @@
 
     <fieldset class="chip-grid">
       <legend>Scopes</legend>
-      <% it.allScopes.forEach(function (s) { %>
+      <% it.allScopes.filter(function (s) { return !it.optInScopes.includes(s); }).forEach(function (s) { %>
       <label class="chip"><input type="checkbox" name="scopes" value="<%= s %>"<%~ it.selected.scopes.includes(s) ? ' checked' : '' %> /> <%= s %></label>
       <% }) %>
     </fieldset>
+
+    <% if (it.optInScopes.includes('secrets:write')) { %>
+    <label class="check"><input type="checkbox" name="scopes" value="secrets:write"<%~ it.selected.scopes.includes('secrets:write') ? ' checked' : '' %> />
+      Let the agent write secret values (secrets:write)</label>
+    <p class="note">It can then create secrets and replace values it was given or generated. It still cannot read values back, and it cannot delete secrets. Replaced values are kept as versions you can restore.</p>
+    <% } %>
 
     <p class="note">
       Requested projects:
@@ -34,12 +40,7 @@
       <% it.row.projects.forEach(function (slug, i) { %><%= i > 0 ? ', ' : '' %><%= slug %><% if (!it.allProjects.some(function (p) { return p.slug === slug; })) { %> (unknown)<% } %><% }) %>
     </p>
 
-    <fieldset class="chip-grid">
-      <legend>Projects</legend>
-      <% it.allProjects.forEach(function (p) { %>
-      <label class="chip"><input type="checkbox" name="projects" value="<%= p.slug %>"<%~ it.selected.projects.includes(p.slug) ? ' checked' : '' %> /> <%= p.slug %></label>
-      <% }) %>
-    </fieldset>
+    <%~ include('partials/project-picker', { workspaces: it.workspaces, projects: it.allProjects, selected: it.selected, allowAll: false }) %>
 
     <label>Name for this session (optional) <input name="label" maxlength="100" value="<%= it.selected.label %>" placeholder="e.g. Acme Shop · home PC" /></label>
 

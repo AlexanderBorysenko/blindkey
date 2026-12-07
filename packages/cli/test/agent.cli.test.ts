@@ -219,9 +219,9 @@ describe('agent mode: disabled commands', () => {
     expect(err.message).toBe('not available to the Claude agent — ask the user');
   });
 
-  it('secret set exits 2 with the spec message', async () => {
+  it('secret set is not refused in agent mode (the server checks secrets:write)', async () => {
     const err = await expectCliError(program().parseAsync(['node', 'blindkey', 'secret', 'set', 'global', 'X', 'k']));
-    expect(err.exitCode).toBe(2);
+    expect(err.message).not.toBe('not available to the Claude agent — ask the user');
   });
 
   it('token create/list/revoke exit 2 with the spec message', async () => {
@@ -248,13 +248,13 @@ describe('agent mode: disabled commands', () => {
     expect(err.message).toBe('not available to the Claude agent — ask the user');
   });
 
-  it('login, secret get, secret set and the whole token group are hidden from agent-mode help', () => {
+  it('login, secret get and the whole token group are hidden from agent-mode help; secret set is open', () => {
     const help = program().helpInformation();
     expect(help).not.toMatch(/\blogin\b/);
     expect(help).not.toMatch(/\btoken\b/);
     const secretHelp = program().commands.find((c) => c.name() === 'secret')!.helpInformation();
     expect(secretHelp).not.toMatch(/\bget\b/);
-    expect(secretHelp).not.toMatch(/\bset\b/);
+    expect(secretHelp).toMatch(/\bset\b/); // open: the server decides (secrets:write, opt-in per agent token)
     expect(secretHelp).toMatch(/\bwrite\b/); // still visible: not disabled
   });
 

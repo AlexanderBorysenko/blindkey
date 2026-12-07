@@ -1,0 +1,30 @@
+<%
+  /*
+   * Projects a token can reach, grouped by workspace. Fields: `projects` (slugs), `workspaces` (wildcard slugs:
+   * every project of that workspace, also ones created later) and, with `allowAll`, `all` (every project).
+   * it: { workspaces, projects, selected: { all, projects, workspaces }, allowAll }
+   */
+  var sel = it.selected || {};
+  var selProjects = sel.projects || [];
+  var selWorkspaces = sel.workspaces || [];
+%>
+<fieldset class="project-picker">
+  <legend>Projects</legend>
+  <input type="hidden" name="picker" value="1" />
+  <% if (it.allowAll) { %>
+  <label class="check picker-all"><input type="checkbox" name="all"<%~ sel.all ? ' checked' : '' %> /> All projects in every workspace</label>
+  <% } %>
+  <% it.workspaces.forEach(function (w) {
+       var inWs = it.projects.filter(function (p) { return p.workspace_id === w.id; }); %>
+  <div class="picker-ws">
+    <label class="check picker-ws-all"><input type="checkbox" name="workspaces" value="<%= w.slug %>"<%~ selWorkspaces.includes(w.slug) ? ' checked' : '' %> />
+      <strong><%= w.name %></strong> <span class="muted">— all projects, including future ones</span></label>
+    <div class="chip-grid picker-projects">
+      <% if (inWs.length === 0) { %><span class="muted">no projects yet</span><% } %>
+      <% inWs.forEach(function (p) { %>
+      <label class="chip"><input type="checkbox" name="projects" value="<%= p.slug %>"<%~ selProjects.includes(p.slug) ? ' checked' : '' %> /> <%= p.slug %></label>
+      <% }) %>
+    </div>
+  </div>
+  <% }) %>
+</fieldset>

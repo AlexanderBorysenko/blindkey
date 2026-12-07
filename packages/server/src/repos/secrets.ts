@@ -184,6 +184,69 @@ export function revealAllFields(db: Db, ring: KeyRing, secretId: number): Reveal
   });
 }
 
+/** Previous values kept per field; older ones are dropped. */
+export const MAX_FIELD_VERSIONS = 5;
+
+export interface FieldVersion {
+  id: number;
+  key: string;
+  sensitive: boolean;
+  replaced_at: number;
+}
+
+/**
+ * Keeps the stored ciphertext of a field as its newest previous version (value_enc as is: same secret and key,
+ * so the secret's DEK still opens it, also after a master-key rotation, which re-wraps only the DEK).
+ */
+function archiveField(db: Db, secretId: number, key: string): void {
+  const cur = db.prepare(`SELECT value_enc, is_sensitive FROM secret_fields WHERE secret_id = ? AND key = ?`).get(secretId, key) as
+    | { value_enc: Buffer; is_sensitive: number }
+    | undefined;
+  if (!cur) return;
+  db.prepare(`INSERT INTO secret_field_versions (secret_id, key, value_enc, is_sensitive, replaced_at) VALUES (?, ?, ?, ?, ?)`).run(
+    secretId,
+    key,
+    cur.value_enc,
+    cur.is_sensitive,
+    now(),
+  );
+  db.prepare(
+    `DELETE FROM secret_field_versions WHERE secret_id = ? AND key = ? AND id NOT IN
+       (SELECT id FROM secret_field_versions WHERE secret_id = ? AND key = ? ORDER BY id DESC LIMIT ?)`,
+  ).run(secretId, key, secretId, key, MAX_FIELD_VERSIONS);
+}
+
+/** Previous values of a secret's fields, newest first (metadata only). */
+export function listFieldVersions(db: Db, secretId: number): FieldVersion[] {
+  return (
+    db
+      .prepare(`SELECT id, key, is_sensitive, replaced_at FROM secret_field_versions WHERE secret_id = ? ORDER BY id DESC`)
+      .all(secretId) as { id: number; key: string; is_sensitive: number; replaced_at: number }[]
+  ).map((r) => ({ id: r.id, key: r.key, sensitive: r.is_sensitive === 1, replaced_at: r.replaced_at }));
+}
+
+/**
+ * Puts a previous value back. The value it replaces becomes a version itself, so a restore can be undone too.
+ * Returns the restored field's key.
+ */
+export function restoreFieldVersion(db: Db, secretId: number, versionId: number): string {
+  return db.transaction(() => {
+    const v = db
+      .prepare(`SELECT key, value_enc, is_sensitive FROM secret_field_versions WHERE id = ? AND secret_id = ?`)
+      .get(versionId, secretId) as { key: string; value_enc: Buffer; is_sensitive: number } | undefined;
+    if (!v) throw new NotFoundError('version not found');
+    archiveField(db, secretId, v.key);
+    const sort = (db.prepare(`SELECT COALESCE(MAX(sort), -1) AS m FROM secret_fields WHERE secret_id = ?`).get(secretId) as { m: number }).m + 1;
+    db.prepare(
+      `INSERT INTO secret_fields (secret_id, key, value_enc, is_sensitive, sort) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(secret_id, key) DO UPDATE SET value_enc = excluded.value_enc, is_sensitive = excluded.is_sensitive`,
+    ).run(secretId, v.key, v.value_enc, v.is_sensitive, sort);
+    db.prepare(`DELETE FROM secret_field_versions WHERE id = ?`).run(versionId);
+    db.prepare(`UPDATE secrets SET updated_at = ? WHERE id = ?`).run(now(), secretId);
+    return v.key;
+  })();
+}
+
 export function updateSecret(db: Db, ring: KeyRing, id: number, patch: SecretEditPatch): SecretMeta {
   return db.transaction(() => {
     const row = rawById(db, id);
@@ -230,7 +293,11 @@ export function updateSecret(db: Db, ring: KeyRing, id: number, patch: SecretEdi
     }
     if (patch.removeFields?.length || carryFrom.size) {
       const del = db.prepare(`DELETE FROM secret_fields WHERE secret_id = ? AND key = ?`);
-      for (const k of new Set([...(patch.removeFields ?? []), ...carryFrom])) del.run(id, k);
+      for (const k of new Set([...(patch.removeFields ?? []), ...carryFrom])) {
+        // A removed value is kept as a version; a carried one lives on under its new key.
+        if (!carryFrom.has(k)) archiveField(db, id, k);
+        del.run(id, k);
+      }
     }
     if (patch.fields?.length) {
       const dek = loadDek(ring, row);
@@ -241,7 +308,11 @@ export function updateSecret(db: Db, ring: KeyRing, id: number, patch: SecretEdi
         `INSERT INTO secret_fields (secret_id, key, value_enc, is_sensitive, sort) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(secret_id, key) DO UPDATE SET value_enc = excluded.value_enc, is_sensitive = excluded.is_sensitive`,
       );
+      const current = db.prepare(`SELECT value_enc FROM secret_fields WHERE secret_id = ? AND key = ?`);
       for (const f of patch.fields) {
+        const stored = current.get(id, f.key) as { value_enc: Buffer } | undefined;
+        // Writing the same value again is not a change worth a version.
+        if (stored && withSecret(id, () => decryptField(dek, id, f.key, stored.value_enc)) !== f.value) archiveField(db, id, f.key);
         const prior = existingMap.get(f.key);
         const sensitive = f.sensitive ?? prior ?? defaultSensitive(f.key);
         sort += 1;

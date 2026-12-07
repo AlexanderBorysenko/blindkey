@@ -23504,8 +23504,13 @@ var AGENT_SCOPES = [
   "docs:write",
   "secrets:meta",
   "secrets:meta-write",
-  "secrets:use"
+  "secrets:use",
+  "secrets:write"
 ];
+var AGENT_OPT_IN_SCOPES = ["secrets:write"];
+var AGENT_DEFAULT_SCOPES = AGENT_SCOPES.filter(
+  (s) => !AGENT_OPT_IN_SCOPES.includes(s)
+);
 var PROJECT_STATUSES = ["active", "paused", "archived"];
 var DOC_CATEGORIES = [
   "context",
@@ -23561,7 +23566,12 @@ var secretPatchSchema = external_exports.strictObject({
   fields: external_exports.array(secretFieldInputSchema).max(200).refine(uniqueKeys, "duplicate field keys").optional(),
   removeFields: external_exports.array(secretKeySchema).optional(),
   /** Field keys in display order; unknown keys are ignored, unlisted fields keep their relative order after these. */
-  order: external_exports.array(secretKeySchema).max(200).optional()
+  order: external_exports.array(secretKeySchema).max(200).optional(),
+  /**
+   * An agent token replaces or removes a field that already exists only with `overwrite: true`; without it
+   * such a patch is a 409, so a name clash never silently replaces a stored value. Ignored for other callers.
+   */
+  overwrite: external_exports.boolean().optional()
 });
 var secretUseSchema = external_exports.strictObject({
   purpose: external_exports.enum(["exec", "write", "env"]),
@@ -23577,6 +23587,8 @@ var tokenInputSchema = external_exports.strictObject({
   name: external_exports.string().min(1).max(100),
   scopes: external_exports.array(scopeSchema).min(1),
   projects: external_exports.array(slugSchema).nullable().default(null),
+  /** Workspace wildcards: every project of these workspaces, including ones created later. Ignored when `projects` is null. */
+  workspaces: external_exports.array(slugSchema).default([]),
   // Omitted → the server applies its default lifetime; an explicit null means "never expires".
   expires_at: external_exports.number().int().positive().nullable().optional()
 });
@@ -23729,7 +23741,7 @@ async function runSecretSet(client, target, name, field, opts, stdin2 = process.
   const fieldInput = { key: field, value, ...sensitive === void 0 ? {} : { sensitive } };
   try {
     const secret = await client.json("PATCH", await scopedFor(client, target, "secrets", `/${seg(name)}`), {
-      body: { fields: [fieldInput] }
+      body: { fields: [fieldInput], ...opts.overwrite === true ? { overwrite: true } : {} }
     });
     return { json: secret, text: `updated ${target}/${secret.name} field "${field}"` };
   } catch (err) {
@@ -24375,7 +24387,7 @@ async function runConnect(opts, deps) {
   const startRes = await fetchImpl(`${url2}/api/v1/connect/start`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, scopes: AGENT_SCOPES, projects }),
+    body: JSON.stringify({ name, scopes: AGENT_DEFAULT_SCOPES, projects }),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   });
   if (!startRes.ok) {
@@ -24573,9 +24585,8 @@ function buildProgram(opts = {}) {
     refuseInAgentMode();
     emit(await runSecretGet(await client(), target, name, field, opts2), opts2.json === true);
   });
-  secret.command("set", { hidden: agent }).argument("<target>", TARGET_HELP).argument("<name>", "secret name").argument("<field>", "field key").option("--from-file <path>", "read the value from a file instead of stdin").option("--sensitive", "mark the field sensitive").option("--non-sensitive", "mark the field non-sensitive").option("--create", "create the secret when it does not exist").option("--json", "raw JSON output").action(
+  secret.command("set").argument("<target>", TARGET_HELP).argument("<name>", "secret name").argument("<field>", "field key").option("--from-file <path>", "read the value from a file instead of stdin").option("--sensitive", "mark the field sensitive").option("--non-sensitive", "mark the field non-sensitive").option("--create", "create the secret when it does not exist").option("--overwrite", "replace the field when it already has a value (agent tokens need this; the old value is kept as a version)").option("--json", "raw JSON output").action(
     async (target, name, field, opts2) => {
-      refuseInAgentMode();
       emit(await runSecretSet(await client(), target, name, field, opts2), opts2.json === true);
     }
   );
@@ -24591,7 +24602,7 @@ function buildProgram(opts = {}) {
     process.exitCode = await runSecretExec(await client(), target, name, command, { agent });
   });
   secret.hook("preSubcommand", (_secret, subcommand) => {
-    if (subcommand.name() === "get" || subcommand.name() === "set") refuseInAgentMode();
+    if (subcommand.name() === "get") refuseInAgentMode();
   });
   const token = program2.command("token", { hidden: agent }).description("API tokens (requires an admin token)");
   token.command("create").requiredOption("--name <name>", "token name").requiredOption("--scopes <scopes>", "comma-separated scopes").option("--projects <slugs>", "comma-separated project slugs (default: all projects)").option("--expires <duration>", "expiry such as 90d, 12h, 30m (default: 90d)").option("--no-expiry", "create a token that never expires").option("--json", "raw JSON output").action(

@@ -7,7 +7,7 @@ import {
   documentInputSchema,
   tokenInputSchema,
   SCOPES,
-  AGENT_SCOPES,
+  AGENT_SCOPES, AGENT_DEFAULT_SCOPES, AGENT_OPT_IN_SCOPES,
   secretLookingKey,
   urlWithPassword,
 } from '../src/index.js';
@@ -79,11 +79,14 @@ describe('SCOPES / AGENT_SCOPES', () => {
   it('includes the three new write/use scopes', () => {
     expect(SCOPES).toEqual(expect.arrayContaining(['projects:write', 'secrets:meta-write', 'secrets:use']));
   });
-  it('AGENT_SCOPES never carries admin, secrets:reveal or secrets:write', () => {
-    for (const s of ['admin', 'secrets:reveal', 'secrets:write']) {
+  it('AGENT_SCOPES never carries admin or secrets:reveal; secrets:write is opt-in only', () => {
+    for (const s of ['admin', 'secrets:reveal']) {
       expect(AGENT_SCOPES).not.toContain(s);
     }
-    expect(AGENT_SCOPES).toEqual(['projects:read', 'projects:write', 'projects:create', 'docs:read', 'docs:write', 'secrets:meta', 'secrets:meta-write', 'secrets:use']);
+    expect(AGENT_SCOPES).toEqual(['projects:read', 'projects:write', 'projects:create', 'docs:read', 'docs:write', 'secrets:meta', 'secrets:meta-write', 'secrets:use', 'secrets:write']);
+    expect(AGENT_OPT_IN_SCOPES).toEqual(['secrets:write']);
+    expect(AGENT_DEFAULT_SCOPES).not.toContain('secrets:write');
+    expect([...AGENT_DEFAULT_SCOPES, ...AGENT_OPT_IN_SCOPES].sort()).toEqual([...AGENT_SCOPES].sort());
     for (const s of AGENT_SCOPES) expect(SCOPES).toContain(s);
   });
 });

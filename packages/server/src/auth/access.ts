@@ -62,10 +62,13 @@ export class Access {
     this.tokenWorkspaces =
       principal.projectIds === null
         ? null
-        : new Set(principal.projectIds.flatMap((id) => {
-            const p = getProjectById(db, id);
-            return p ? [p.workspace_id] : [];
-          }));
+        : new Set([
+            ...principal.projectIds.flatMap((id) => {
+              const p = getProjectById(db, id);
+              return p ? [p.workspace_id] : [];
+            }),
+            ...(principal.workspaceIds ?? []),
+          ]);
   }
 
   // --- workspaces -------------------------------------------------------------------------
@@ -116,9 +119,8 @@ export class Access {
       const active = visible.find((w) => w.slug === this.principal.workspaceHint) ?? visible[0];
       if (active) return active;
     }
-    const ids = this.principal.projectIds;
-    if (ids !== null && ids.length > 0) {
-      const spaces = new Set(ids.map((id) => getProjectById(this.db, id)?.workspace_id));
+    if (this.tokenWorkspaces !== null && this.tokenWorkspaces.size > 0) {
+      const spaces = this.tokenWorkspaces;
       if (spaces.size === 1) {
         const match = visible.find((w) => spaces.has(w.id));
         if (match) return match;

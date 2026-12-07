@@ -11,7 +11,13 @@ export interface Principal {
   /** Set when a super user is acting as `userId` through an impersonation session. */
   impersonatorId: number | null;
   scopes: Scope[];
+  /**
+   * The projects a token may reach; null = all. For a token with workspace wildcards this already holds every
+   * project of those workspaces as of this request (expanded at authentication), so new projects are included.
+   */
   projectIds: number[] | null;
+  /** Workspace wildcards of a project-scoped token: their globals stay reachable even while they hold no project. */
+  workspaceIds?: number[];
   /** Browser sessions only: the workspace slug the UI has selected (cookie); API callers always name theirs. */
   workspaceHint?: string | null;
   /** True for an agent-kind API token (Claude Code plugin, spec §1.1); always false for an admin session. */

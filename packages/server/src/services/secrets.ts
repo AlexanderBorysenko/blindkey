@@ -2,9 +2,9 @@ import { defaultSensitive, PERMS, secretLookingKey, urlWithPassword, type Perm, 
 import type { AppContext } from '../http/context.js';
 import { assertScope, hasScope, type Actor, type Principal } from '../auth/principal.js';
 import { accessFor, hasPerm, type Access } from '../auth/access.js';
-import { AppError, ForbiddenError, NotFoundError, PermissionError } from '../errors.js';
+import { AppError, ConflictError, ForbiddenError, NotFoundError, PermissionError } from '../errors.js';
 import { getProjectBySlug, type ProjectRow } from '../repos/projects.js';
-import { createSecret, deleteSecret, getSecretMeta, listSecrets, revealAllFields, revealField, updateSecret, type SecretEditPatch, type SecretMeta } from '../repos/secrets.js';
+import { createSecret, deleteSecret, getSecretMeta, listFieldVersions, listSecrets, restoreFieldVersion, revealAllFields, revealField, updateSecret, type FieldVersion, type SecretEditPatch, type SecretMeta } from '../repos/secrets.js';
 import { listAuditForTarget, type AuditRow } from '../repos/audit.js';
 import { publicSecret, type PublicSecret } from '../http/serialize.js';
 import { auditAs } from './common.js';
@@ -253,16 +253,55 @@ export function createSecretFor(ctx: AppContext, actor: Actor, projectSlug: stri
   // A project secret needs a project-level grant; globals are created by workspace owners only.
   const perms = t.project ? access.projectPerms(t.project) : access.owns(t.workspaceId) ? [...PERMS] : [];
   if (writeMode(actor.principal, perms) === 'meta') assertMetaWriteCreateAllowed(input);
+  // An agent never stores a credential-looking key (or a URL with a password) as a visible field, write access or not.
+  else if (actor.principal.agent) assertAgentKeepsSensitivity(null, input.fields);
   const s = createSecret(ctx.db, ctx.ring, { ...input, projectId: t.project?.id ?? null, workspaceId: t.workspaceId });
   auditAs(ctx, actor, { action: 'secret.create', target_type: 'secret', target_id: s.id, workspace_id: s.workspace_id, meta: { name: s.name, keys: s.fields.map((f) => f.key) } });
   return publicSecret(s, showValues(actor.principal, access.secretPerms(s)));
 }
 
-export function updateSecretFor(ctx: AppContext, actor: Actor, projectSlug: string | null, name: string, patch: SecretEditPatch, workspaceSlug?: string | null): PublicSecret {
+/**
+ * An agent replaces or removes a sensitive field that already exists only when it says so (`overwrite: true`): a
+ * name clash must never silently replace a stored secret value (the replaced value is kept as a version either
+ * way). Renaming the secret counts too: it would free the name for a secret with values the agent chose.
+ * Non-sensitive fields are visible anyway and stay freely editable (upsert_secret_meta has no overwrite flag).
+ */
+function assertAgentOverwriteAllowed(principal: Principal, existing: SecretMeta, patch: SecretEditPatch): void {
+  if (!principal.agent || patch.overwrite === true) return;
+  const sensitive = new Set(existing.fields.filter((f) => f.sensitive).map((f) => f.key));
+  const touched = [...(patch.fields ?? []).map((f) => f.key), ...(patch.removeFields ?? [])].filter((k) => sensitive.has(k));
+  if (touched.length > 0) {
+    throw new ConflictError(`field "${touched[0]}" already exists; pass overwrite: true to replace it (the old value is kept as a version)`);
+  }
+  if (patch.name !== undefined && patch.name !== existing.name) {
+    throw new ConflictError('renaming a secret needs overwrite: true');
+  }
+}
+
+/**
+ * An agent with `secrets:write` (full mode) still never makes a value visible that should not be: it cannot lower
+ * a field's sensitivity (a later value typed by a person would then show in list_secrets), nor store a
+ * credential-looking key or a URL with a password as a visible field. Visibility is resolved the way the repo
+ * resolves it: explicit flag, else the field's current sensitivity, else the key's default.
+ */
+function assertAgentKeepsSensitivity(existing: SecretMeta | null, fields: { key: string; value?: string; sensitive?: boolean }[]): void {
+  const prior = new Map((existing?.fields ?? []).map((f) => [f.key, f.sensitive]));
+  for (const f of fields) {
+    if (prior.get(f.key) === true && f.sensitive === false) {
+      throw new AppError(403, 'forbidden', `field "${f.key}" is sensitive; an agent cannot make it visible`);
+    }
+  }
+  assertNoVisibleSecretLookingKey(fields.map((f) => ({ ...f, sensitive: f.sensitive ?? prior.get(f.key) ?? defaultSensitive(f.key) })));
+}
+
+export function updateSecretFor(ctx: AppContext, actor: Actor, projectSlug: string | null, name: string, patchInput: SecretEditPatch, workspaceSlug?: string | null): PublicSecret {
   assertWriteScope(actor.principal);
   const access = accessFor(ctx.db, actor.principal);
   const { secret: existing, perms } = mustGet(ctx, access, targetOf(ctx, access, projectSlug, workspaceSlug), name);
+  const { overwrite: _overwrite, ...patch } = patchInput;
   if (writeMode(actor.principal, perms) === 'meta') assertMetaWritePatchAllowed(existing, patch);
+  else if (actor.principal.agent) assertAgentKeepsSensitivity(existing, patch.fields ?? []);
+  assertAgentOverwriteAllowed(actor.principal, existing, patchInput);
   // Un-locking a carried field makes its stored value readable, so it needs the same right as revealing it.
   for (const c of patch.carryFields ?? []) {
     const prior = existing.fields.find((f) => f.key === c.from);
@@ -285,6 +324,7 @@ export function updateSecretFor(ctx: AppContext, actor: Actor, projectSlug: stri
           }
         : {}),
       meta: Object.keys(patch).filter((k) => k !== 'fields' && k !== 'removeFields' && k !== 'carryFields'),
+      ...(actor.principal.agent ? { agent: true } : {}),
     },
   });
   return publicSecret(s, showValues(actor.principal, perms));
@@ -292,10 +332,34 @@ export function updateSecretFor(ctx: AppContext, actor: Actor, projectSlug: stri
 
 export function deleteSecretFor(ctx: AppContext, actor: Actor, projectSlug: string | null, name: string, workspaceSlug?: string | null): void {
   assertScope(actor.principal, 'secrets:write');
+  // Agents may write values but never delete a secret: deleting drops its whole history with it.
+  if (actor.principal.agent) throw new AppError(403, 'forbidden', 'agents cannot delete secrets');
   const access = accessFor(ctx.db, actor.principal);
   const t = targetOf(ctx, access, projectSlug, workspaceSlug);
   const { secret: existing, perms } = mustGet(ctx, access, t, name);
   if (!hasPerm(perms, 'protected.write')) throw new PermissionError('protected.write');
   deleteSecret(ctx.db, t.project?.id ?? null, name, t.workspaceId);
   auditAs(ctx, actor, { action: 'secret.delete', target_type: 'secret', target_id: existing.id, workspace_id: existing.workspace_id, meta: { name } });
+}
+
+/** Previous values are for people only: an agent never lists or restores them. Needs `protected.write`. */
+function assertVersionAccess(principal: Principal, perms: readonly Perm[]): void {
+  if (principal.agent) throw new AppError(403, 'forbidden', 'agents cannot use secret versions');
+  assertScope(principal, 'secrets:write');
+  if (!hasPerm(perms, 'protected.write')) throw new PermissionError('protected.write');
+}
+
+export function listFieldVersionsFor(ctx: AppContext, principal: Principal, projectSlug: string | null, name: string, workspaceSlug?: string | null): FieldVersion[] {
+  const access = accessFor(ctx.db, principal);
+  const { secret, perms } = mustGet(ctx, access, targetOf(ctx, access, projectSlug, workspaceSlug), name);
+  assertVersionAccess(principal, perms);
+  return listFieldVersions(ctx.db, secret.id);
+}
+
+export function restoreFieldVersionFor(ctx: AppContext, actor: Actor, projectSlug: string | null, name: string, versionId: number, workspaceSlug?: string | null): void {
+  const access = accessFor(ctx.db, actor.principal);
+  const { secret, perms } = mustGet(ctx, access, targetOf(ctx, access, projectSlug, workspaceSlug), name);
+  assertVersionAccess(actor.principal, perms);
+  const key = restoreFieldVersion(ctx.db, secret.id, versionId);
+  auditAs(ctx, actor, { action: 'secret.restore', target_type: 'secret', target_id: secret.id, workspace_id: secret.workspace_id, field_key: key, meta: { name: secret.name, version: versionId } });
 }
