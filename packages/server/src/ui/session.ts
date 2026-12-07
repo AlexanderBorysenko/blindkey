@@ -85,7 +85,7 @@ export function registerSessionResolver(app: FastifyInstance, ctx: AppContext): 
   // parsed after onRequest, so it is applied here. Ignored unless the user can see that workspace.
   app.addHook('preHandler', async (req) => {
     const p = req.principal;
-    if (!p || p.kind !== 'admin' || req.method === 'GET' || !isUiRequest(req.url)) return;
+    if (!p || p.kind !== 'admin' || req.method === 'GET' || !isUiRequest(req)) return;
     const posted = (req.body as Record<string, unknown> | null | undefined)?.workspace;
     if (typeof posted !== 'string' || posted === '') return;
     // A page names the workspace it was rendered for; if that is no longer visible the post must fail rather than
@@ -94,7 +94,7 @@ export function registerSessionResolver(app: FastifyInstance, ctx: AppContext): 
     p.workspaceHint = posted;
   });
   app.addHook('onRequest', async (req) => {
-    if (!isUiRequest(req.url)) return;
+    if (!isUiRequest(req)) return;
     const id = uiSessionId(req);
     if (!id) return;
     const nowTs = Date.now();
@@ -138,7 +138,7 @@ export function registerSessionResolver(app: FastifyInstance, ctx: AppContext): 
  */
 export function registerUiGuard(app: FastifyInstance): void {
   app.addHook('onRequest', async (req, reply) => {
-    if (!isUiRequest(req.url)) return;
+    if (!isUiRequest(req)) return;
     const path = req.url.split('?')[0] ?? '';
     if (path === '/login' || path === '/login/2fa' || path.startsWith('/assets/')) return;
     if (req.principal?.kind === 'admin') return;

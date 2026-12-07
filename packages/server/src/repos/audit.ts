@@ -30,13 +30,16 @@ export interface AuditRow {
   meta: Record<string, unknown> | null;
 }
 
+/** The user agent is client-supplied and stored on every row, public routes included: keep only a recognisable head. */
+const MAX_USER_AGENT = 512;
+
 export function writeAudit(db: Db, e: AuditEntry, ts: number = now()): number {
   const info = db
     .prepare(
       `INSERT INTO audit_log (ts, actor_type, actor_id, action, target_type, target_id, field_key, workspace_id, ip, user_agent, meta)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(ts, e.actor_type, e.actor_id, e.action, e.target_type ?? null, e.target_id ?? null, e.field_key ?? null, e.workspace_id ?? null, e.ip ?? '', e.user_agent ?? '', e.meta ? JSON.stringify(e.meta) : null);
+    .run(ts, e.actor_type, e.actor_id, e.action, e.target_type ?? null, e.target_id ?? null, e.field_key ?? null, e.workspace_id ?? null, e.ip ?? '', (e.user_agent ?? '').slice(0, MAX_USER_AGENT), e.meta ? JSON.stringify(e.meta) : null);
   return Number(info.lastInsertRowid);
 }
 

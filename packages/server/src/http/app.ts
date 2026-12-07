@@ -84,7 +84,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
   await registerUi(app, ctx);
 
   app.setErrorHandler((err, req, reply) => {
-    const ui = isUiRequest(req.url);
+    const ui = isUiRequest(req);
     if (err instanceof AppError) {
       if (err.status >= 500) {
         req.log.error({ err, code: err.code, ...err.details }, 'request failed');
@@ -116,7 +116,7 @@ export async function buildApp(ctx: AppContext): Promise<FastifyInstance> {
       : reply.status(500).send({ error: 'internal' });
   });
   app.setNotFoundHandler((req, reply) =>
-    isUiRequest(req.url)
+    isUiRequest(req)
       ? reply.status(404).type('text/html').send(renderPage('error', { title: 'Not found', code: 'not_found', message: 'That page was not found.' }))
       : reply.status(404).send({ error: 'not_found' }),
   );

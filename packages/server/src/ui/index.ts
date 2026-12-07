@@ -39,7 +39,7 @@ export async function registerUi(app: FastifyInstance, ctx: AppContext): Promise
   ].join('; ');
 
   app.addHook('onSend', async (req, reply, payload) => {
-    if (!isUiRequest(req.url)) return payload;
+    if (!isUiRequest(req)) return payload;
     reply.header('content-security-policy', CSP);
     reply.header('x-content-type-options', 'nosniff');
     reply.header('referrer-policy', 'same-origin');

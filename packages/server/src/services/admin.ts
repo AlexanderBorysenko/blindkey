@@ -8,7 +8,7 @@ import { listApprovedConnectRequests } from '../repos/connect.js';
 import { getProjectBySlug, listProjects } from '../repos/projects.js';
 import { listAudit, writeAudit, type AuditQuery, type AuditRow } from '../repos/audit.js';
 import { getAdminByUsername } from '../repos/admin.js';
-import { verifyPassword } from '../crypto/passwords.js';
+import { verifyLoginPassword } from '../crypto/passwords.js';
 import { assertNotImpersonating, auditAs } from './common.js';
 import { mustChangePassword } from './password.js';
 import { assertTwoFactorEnabled, isLoginBlockedBySetup, isSecondFactorLocked, isTotpEnabled, verifySecondFactor } from './twofactor.js';
@@ -148,7 +148,7 @@ export type ExchangeResult =
 
 export async function exchangePassword(ctx: AppContext, input: AuthTokenRequest, ip: string, userAgent: string): Promise<ExchangeResult> {
   const admin = getAdminByUsername(ctx.db, input.username);
-  const ok = admin ? await verifyPassword(admin.password_hash, input.password) : false;
+  const ok = await verifyLoginPassword(admin?.password_hash ?? null, input.password);
   // A disabled user, or one whose two-factor a super user is still setting up, fails like a wrong password.
   if (!admin || !ok || admin.disabled_at !== null || isLoginBlockedBySetup(ctx, admin.id)) {
     writeAudit(ctx.db, { actor_type: 'admin', actor_id: admin?.id ?? null, action: 'auth.login_failed', ip, user_agent: userAgent, meta: { username: input.username } });

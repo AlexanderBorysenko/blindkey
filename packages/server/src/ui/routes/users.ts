@@ -36,7 +36,7 @@ function allowedWhileForced(path: string): boolean {
 export function registerForcedPasswordChange(app: FastifyInstance, ctx: AppContext): void {
   app.addHook('onRequest', async (req, reply) => {
     const p = req.principal;
-    if (!p || p.kind !== 'admin' || p.impersonatorId !== null || !isUiRequest(req.url)) return;
+    if (!p || p.kind !== 'admin' || p.impersonatorId !== null || !isUiRequest(req)) return;
     const path = req.url.split('?')[0] ?? '';
     if (allowedWhileForced(path) || !mustChangePassword(ctx, p.userId)) return;
     if (req.method === 'GET' || req.method === 'HEAD') return reply.redirect('/settings/password', 302);

@@ -39,7 +39,7 @@ function allowedWhileEnrolling(path: string): boolean {
 export function registerTwoFactorGate(app: FastifyInstance, ctx: AppContext): void {
   app.addHook('onRequest', async (req, reply) => {
     const p = req.principal;
-    if (!p || p.kind !== 'admin' || p.impersonatorId !== null || !isUiRequest(req.url)) return;
+    if (!p || p.kind !== 'admin' || p.impersonatorId !== null || !isUiRequest(req)) return;
     const path = req.url.split('?')[0] ?? '';
     if (allowedWhileEnrolling(path) || isTotpEnabled(ctx, p.userId) || mustChangePassword(ctx, p.userId)) return;
     if (req.method === 'GET' || req.method === 'HEAD') return reply.redirect('/settings/2fa', 302);

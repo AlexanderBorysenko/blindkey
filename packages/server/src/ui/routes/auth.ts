@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { AppContext } from '../../http/context.js';
 import { getAdminByUsername, createSession, deleteSession } from '../../repos/admin.js';
-import { verifyPassword } from '../../crypto/passwords.js';
+import { verifyLoginPassword } from '../../crypto/passwords.js';
 import { writeAudit } from '../../repos/audit.js';
 import { renderPage } from '../render.js';
 import { assertCsrf } from '../csrf.js';
@@ -17,7 +17,10 @@ import {
   CHALLENGE_TTL_MS, MAX_CHALLENGE_ATTEMPTS, isLoginBlockedBySetup, isSecondFactorLocked, isTotpEnabled, verifySecondFactor,
 } from '../../services/twofactor.js';
 
-type LoginBody = { Body: { username?: string; password?: string; next?: string } };
+/** Same cap as `authTokenRequestSchema.username` (the API login). */
+const MAX_LOGIN_USERNAME = 100;
+
+type LoginBody ={ Body: { username?: string; password?: string; next?: string } };
 
 /** The message shown while an admin's second factor is locked (spec §2.4). */
 export function factorLockedMessage(until: number, nowTs: number = Date.now()): string {
@@ -41,12 +44,17 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
     '/login',
     { config: { public: true, rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (req, reply) => {
-      const username = (req.body?.username ?? '').trim();
-      const password = req.body?.password ?? '';
-      const next = safeNext(req.body?.next);
+      const b = body(req);
+      const submitted = str(b, 'username').trim();
+      // The username is written to the audit log on failure, and this route is public: an unbounded one let anyone
+      // store megabytes per request. Longer than any real username (the API login caps it the same) = no such user.
+      const username = submitted.slice(0, MAX_LOGIN_USERNAME);
+      const password = str(b, 'password');
+      const next = safeNext(b.next);
       const ua = req.headers['user-agent'] ?? '';
-      const admin = username ? getAdminByUsername(ctx.db, username) : null;
-      const ok = admin ? await verifyPassword(admin.password_hash, password) : false;
+      const admin = username && submitted.length <= MAX_LOGIN_USERNAME ? getAdminByUsername(ctx.db, username) : null;
+      // A missing user costs the same password work as a wrong password, so timing does not reveal usernames.
+      const ok = await verifyLoginPassword(admin?.password_hash ?? null, password);
       // A disabled user is refused like a wrong password (no hint that the account exists).
       // A user whose two-factor a super user is still setting up cannot log in yet; refused the same way.
       if (!admin || !ok || admin.disabled_at !== null || isLoginBlockedBySetup(ctx, admin.id)) {
