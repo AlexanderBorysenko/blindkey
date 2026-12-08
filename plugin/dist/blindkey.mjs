@@ -24042,6 +24042,11 @@ function writeSecretFile(path2, content, mode, force) {
     throw new CliError(`cannot write ${path2}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
+function normalizeKeyFile(value) {
+  if (!/^\s*-----BEGIN [A-Z0-9 ]+-----/.test(value)) return value;
+  return `${value.replace(/\r\n?/g, "\n").trim()}
+`;
+}
 function guardAgentOut(out, opts) {
   const absOut = resolve2(out);
   if (opts.agent && opts.dataDir && isPathInside(opts.dataDir, absOut)) {
@@ -24065,6 +24070,7 @@ async function runSecretWrite(client, target, name, field, opts) {
   } else {
     value = await client.text("GET", await scopedFor(client, target, "secrets", `/${seg(name)}/fields/${seg(field)}`));
   }
+  value = normalizeKeyFile(value);
   writeSecretFile(opts.out, value, mode, opts.force === true);
   if (opts.agent && opts.dataDir) recordWritten(opts.dataDir, absOut);
   return {

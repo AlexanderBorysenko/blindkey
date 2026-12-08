@@ -42,6 +42,14 @@ export function writeSecretFile(path: string, content: string, mode: number, for
   }
 }
 
+/** PEM/OpenSSH key blocks need LF line ends and a final newline, or ssh rejects them as "invalid format".
+ * Stored values often lose both (stdin `set` strips one trailing newline, browser forms send CRLF),
+ * so fix it on the way out — this also repairs keys already stored. Other values stay verbatim. */
+export function normalizeKeyFile(value: string): string {
+  if (!/^\s*-----BEGIN [A-Z0-9 ]+-----/.test(value)) return value;
+  return `${value.replace(/\r\n?/g, '\n').trim()}\n`;
+}
+
 export interface FileCommandAgentOptions {
   /** Agent mode (spec §2.3): fetch via the substitution-only `/use` endpoint instead of the reveal
    * endpoints, record the output path in `written.json`, and refuse a path inside the plugin data dir. */
@@ -83,6 +91,7 @@ export async function runSecretWrite(
   } else {
     value = await client.text('GET', await scopedFor(client, target, 'secrets', `/${seg(name)}/fields/${seg(field)}`));
   }
+  value = normalizeKeyFile(value);
   writeSecretFile(opts.out, value, mode, opts.force === true);
   if (opts.agent && opts.dataDir) recordWritten(opts.dataDir, absOut);
   return {

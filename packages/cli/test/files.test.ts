@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BlindkeyClient } from '../src/client.js';
-import { parseMode, runSecretEnv, runSecretWrite } from '../src/commands/files.js';
+import { normalizeKeyFile, parseMode, runSecretEnv, runSecretWrite } from '../src/commands/files.js';
 import { CliError } from '../src/errors.js';
 import { makeServer, type ServerFixture } from './helpers.js';
 
@@ -79,6 +79,18 @@ describe('secret write', () => {
     const out = join(dir, 'key.pem');
     await runSecretWrite(client(['secrets:reveal']), 'acme', 'SSH', 'content', { out, mode: '640' });
     expect(statSync(out).mode & 0o777).toBe(0o640);
+  });
+});
+
+describe('normalizeKeyFile', () => {
+  it('gives a PEM/OpenSSH key LF line ends and exactly one final newline', () => {
+    const want = '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n';
+    expect(normalizeKeyFile('-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----')).toBe(want);
+    expect(normalizeKeyFile('-----BEGIN OPENSSH PRIVATE KEY-----\r\nabc\r\n-----END OPENSSH PRIVATE KEY-----\r\n\r\n')).toBe(want);
+    expect(normalizeKeyFile(want)).toBe(want);
+  });
+  it('leaves other values verbatim', () => {
+    for (const v of ['hunter2', 'a\r\nb', 'x\n', ' -----BEGIN not a key']) expect(normalizeKeyFile(v)).toBe(v);
   });
 });
 
